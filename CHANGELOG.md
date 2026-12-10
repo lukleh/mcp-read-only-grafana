@@ -7,6 +7,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-10
+
 ### Added
 
 - Python 3.15 is supported and tested in CI.
@@ -14,8 +16,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - The lockfile moves to pydantic 2.14.4, pydantic-core 2.50.5, rpds-py 2026.9.1,
-  cffi 2.1.1 and pyyaml 6.0.4, which ship
-  Python 3.15 wheels.
+  cffi 2.1.1 and pyyaml 6.0.4, which ship Python 3.15
+  wheels.
 
 ## [0.4.1] - 2026-09-25
 
