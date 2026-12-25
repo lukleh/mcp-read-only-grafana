@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any, NoReturn
 from urllib.parse import unquote
 
@@ -13,6 +13,13 @@ from .exceptions import (
     GrafanaTimeoutError,
     PermissionDeniedError,
 )
+from .explore_guard import (
+    BUILTIN_DATASOURCE_UIDS,
+    READ_ONLY_DATASOURCE_TYPES,
+    datasource_reference,
+    reject_ambiguous_keys,
+)
+from .time_range import current_time_ns, to_loki_time, to_prometheus_time
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +63,13 @@ TEAM_FIELDS = {
     "email",
     "memberCount",
 }
+
+
+def _iter_panels(dashboard: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Yield every panel, including those stored inside collapsed rows."""
+    for panel in dashboard.get("panels") or []:
+        yield panel
+        yield from panel.get("panels") or []
 
 
 class GrafanaConnector:
@@ -586,8 +600,10 @@ class GrafanaConnector:
         # Get alert rules from the new unified alerting API
         try:
             rules = await self._get("/ruler/grafana/api/v1/rules")
-        except Exception:
-            # Fallback to legacy alerts if unified alerting is not available
+        except GrafanaAPIError as exc:
+            if exc.status_code != 404:
+                raise
+            # 404 means unified alerting is not available; try legacy alerts
             return await self._list_legacy_alerts()
 
         # Flatten the nested structure and filter by folder if specified
@@ -638,27 +654,24 @@ class GrafanaConnector:
 
     async def _list_legacy_alerts(self) -> list[dict[str, Any]]:
         """List legacy alert rules (for older Grafana versions)"""
-        try:
-            alerts = await self._get("/alerts")
-            formatted_alerts = []
-            for alert in alerts:
-                formatted = {
-                    "id": alert.get("id"),
-                    "dashboard_id": alert.get("dashboardId"),
-                    "panel_id": alert.get("panelId"),
-                    "name": alert.get("name"),
-                    "state": alert.get("state"),
-                    "new_state_date": alert.get("newStateDate"),
-                    "eval_data": alert.get("evalData"),
-                    "dashboard_uid": alert.get("dashboardUid"),
-                    "dashboard_slug": alert.get("dashboardSlug"),
-                    "dashboard_title": alert.get("dashboardTitle"),
-                    "panel_title": alert.get("panelTitle"),
-                }
-                formatted_alerts.append(formatted)
-            return formatted_alerts
-        except Exception:
-            return []
+        alerts = await self._get("/alerts")
+        formatted_alerts = []
+        for alert in alerts:
+            formatted = {
+                "id": alert.get("id"),
+                "dashboard_id": alert.get("dashboardId"),
+                "panel_id": alert.get("panelId"),
+                "name": alert.get("name"),
+                "state": alert.get("state"),
+                "new_state_date": alert.get("newStateDate"),
+                "eval_data": alert.get("evalData"),
+                "dashboard_uid": alert.get("dashboardUid"),
+                "dashboard_slug": alert.get("dashboardSlug"),
+                "dashboard_title": alert.get("dashboardTitle"),
+                "panel_title": alert.get("panelTitle"),
+            }
+            formatted_alerts.append(formatted)
+        return formatted_alerts
 
     async def get_dashboard_info(self, dashboard_uid: str) -> dict[str, Any]:
         """Get lightweight dashboard metadata without full panel definitions"""
@@ -669,7 +682,7 @@ class GrafanaConnector:
 
         # Get minimal panel info (no queries, no full config)
         panels_minimal = []
-        for panel in dashboard.get("panels", []):
+        for panel in _iter_panels(dashboard):
             panels_minimal.append(
                 {
                     "id": panel.get("id"),
@@ -717,7 +730,7 @@ class GrafanaConnector:
         dashboard = result.get("dashboard", {})
 
         # Find the specific panel
-        for panel in dashboard.get("panels", []):
+        for panel in _iter_panels(dashboard):
             if panel.get("id") == panel_id:
                 return panel
 
@@ -732,7 +745,7 @@ class GrafanaConnector:
         dashboard = await self.get_dashboard(dashboard_uid)
         panels = []
 
-        for panel in dashboard.get("panels", []):
+        for panel in _iter_panels(dashboard):
             simplified = {
                 "id": panel.get("id"),
                 "title": panel.get("title"),
@@ -754,29 +767,34 @@ class GrafanaConnector:
         time_to: str | None = None,
         step: str | None = None,
     ) -> dict[str, Any]:
-        """Execute a PromQL query against a Prometheus datasource"""
-        # Build query parameters
-        params = {
-            "query": query,
-        }
+        """Execute a PromQL query against a Prometheus datasource.
 
-        # Add time range if specified
-        if time_from:
-            params["from"] = time_from
-        if time_to:
-            params["to"] = time_to
-        if step:
+        With time_from and step this is a range query ending at time_to (default
+        now). Without them it is an instant query evaluated at time_to.
+        """
+        if bool(time_from) != bool(step):
+            raise ValueError(
+                "A Prometheus range query needs both time_from and step "
+                "(e.g. time_from='now-1h', step='1m'). For an instant query, "
+                "omit both and use time_to for the evaluation time."
+            )
+
+        now_ns = current_time_ns()
+        params = {"query": query}
+        if time_from and step:
+            path = "query_range"
+            params["start"] = to_prometheus_time(time_from, now_ns)
+            params["end"] = to_prometheus_time(time_to or "now", now_ns)
             params["step"] = step
+        else:
+            path = "query"
+            if time_to:
+                params["time"] = to_prometheus_time(time_to, now_ns)
 
         # Use the proxy endpoint to query through Grafana
-        endpoint = (
-            f"/datasources/proxy/uid/{datasource_uid}/api/v1/query_range"
-            if step
-            else f"/datasources/proxy/uid/{datasource_uid}/api/v1/query"
+        return await self._get(
+            f"/datasources/proxy/uid/{datasource_uid}/api/v1/{path}", **params
         )
-
-        result = await self._get(endpoint, **params)
-        return result
 
     async def query_loki(
         self,
@@ -794,10 +812,11 @@ class GrafanaConnector:
         }
 
         # Add time range if specified (Loki uses nanoseconds)
+        now_ns = current_time_ns()
         if time_from:
-            params["start"] = time_from
+            params["start"] = to_loki_time(time_from, now_ns)
         if time_to:
-            params["end"] = time_to
+            params["end"] = to_loki_time(time_to, now_ns)
 
         # Use the proxy endpoint to query through Grafana
         endpoint = f"/datasources/proxy/uid/{datasource_uid}/loki/api/v1/query_range"
@@ -832,6 +851,11 @@ class GrafanaConnector:
             payload["intervalMs"] = interval_ms
 
         if additional_options:
+            reject_ambiguous_keys(
+                additional_options,
+                ("queries", "from", "to", "maxDataPoints", "intervalMs"),
+                "additional_options",
+            )
             # Avoid letting callers accidentally overwrite core keys
             for key, value in additional_options.items():
                 if key in payload:
@@ -840,7 +864,52 @@ class GrafanaConnector:
                     )
                 payload[key] = value
 
+        await self._check_explore_datasources(queries)
         return await self._post("/ds/query", json_payload=payload)
+
+    async def _check_explore_datasources(self, queries: list[dict[str, Any]]) -> None:
+        """Refuse queries to datasources whose query language can write.
+
+        The type comes from Grafana, not from the query, because Grafana ignores
+        the type a caller puts in the query.
+        """
+        references = {datasource_reference(query) for query in queries}
+        references -= BUILTIN_DATASOURCE_UIDS
+        if not references:
+            return
+
+        types: dict[str | int, str] = {}
+        for datasource in await self._get_queryable_datasources():
+            datasource_type = datasource.get("type") or "unknown"
+            for key in ("uid", "id"):
+                if datasource.get(key):
+                    types[datasource[key]] = datasource_type
+
+        allowed = READ_ONLY_DATASOURCE_TYPES.union(
+            self.connection.explore_extra_datasource_types
+        )
+        for reference in references:
+            if reference not in types:
+                raise GrafanaError(
+                    f"Datasource '{reference}' not found in "
+                    f"{self.connection.connection_name}. Use a UID from "
+                    "list_datasources."
+                )
+            if types[reference] not in allowed:
+                raise GrafanaError(
+                    f"explore_query does not allow datasource '{reference}' of "
+                    f"type '{types[reference]}', because its queries could change "
+                    "data. If its database user is read-only, the user can add the "
+                    "type to explore_extra_datasource_types in connections.yaml."
+                )
+
+    async def _get_queryable_datasources(self) -> list[dict[str, Any]]:
+        """List datasources, also for users who may query but not list them."""
+        try:
+            return await self._get("/datasources")
+        except PermissionDeniedError:
+            settings = await self._get("/frontend/settings")
+            return list((settings.get("datasources") or {}).values())
 
     async def get_current_org(self) -> dict[str, Any]:
         """Get current organization information"""

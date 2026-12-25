@@ -58,6 +58,9 @@ SAMPLE_CONNECTIONS_YAML = dedent("""
       # session_token: your_grafana_session_cookie
       # Optional: override default timeout (30 seconds)
       # timeout: 60
+      # Optional: let explore_query reach datasource types that are refused by default
+      # because their queries can change data. Only for read-only database users.
+      # explore_extra_datasource_types: [grafana-postgresql-datasource]
 
     # Another Grafana instance
     - connection_name: staging_grafana

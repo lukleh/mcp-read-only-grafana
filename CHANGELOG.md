@@ -7,6 +7,31 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `query_prometheus` range queries work. They sent `from`/`to` instead of
+  `start`/`end`, which Prometheus rejects. Instant queries now honour `time_to`.
+- `query_prometheus` and `query_loki` convert relative times such as `now-1h`
+  to timestamps, which neither API does itself.
+- `list_alerts` reports authentication, permission, server and connection
+  errors instead of returning an empty list. It uses the legacy alert API only
+  when the unified one returns 404.
+- `get_dashboard_info`, `get_dashboard_panels` and `get_dashboard_panel` include
+  panels inside collapsed rows.
+
+### Changed
+
+- `query_prometheus` needs `time_from` and `step` together. Giving only
+  `time_from` used to ignore it and run an instant query.
+- `explore_query` refuses datasource types whose queries can change data, such
+  as SQL databases, and server-side SQL expressions, in both commands. Each
+  query must name its datasource by UID or numeric ID.
+
+### Added
+
+- `explore_extra_datasource_types` in `connections.yaml` allows further
+  datasource types in `explore_query`.
+
 ## [0.4.2] - 2026-12-10
 
 ### Added

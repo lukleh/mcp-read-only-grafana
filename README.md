@@ -283,7 +283,7 @@ Get lightweight dashboard metadata and panel list (without full panel definition
 - `connection_name` (required): Name of the Grafana connection
 - `dashboard_uid` (required): UID of the dashboard
 
-**Returns:** Dashboard metadata, variables, and list of all panels with basic info
+**Returns:** Dashboard metadata, variables, and list of all panels with basic info, including panels inside collapsed rows
 
 ### `get_dashboard_panel`
 Get full configuration for a single panel from a dashboard. **Use this after `get_dashboard_info()` to explore specific panels in detail.**
@@ -353,15 +353,15 @@ Run the datasource-specific Grafana health check when the datasource plugin supp
 **Returns:** Health information for supported datasources, or a structured explanation when the health endpoint is unavailable
 
 ### `query_prometheus`
-Execute a PromQL query against a Prometheus datasource.
+Execute a PromQL query against a Prometheus datasource. Give `time_from` and `step` together for a range query; omit both for an instant query.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
 - `datasource_uid` (required): UID of the Prometheus datasource
 - `query` (required): PromQL query string
-- `time_from` (optional): Start time (RFC3339 or relative like "now-1h")
-- `time_to` (optional): End time (RFC3339 or "now")
-- `step` (optional): Query resolution step (e.g., "15s", "1m")
+- `time_from` (optional): Range start (relative like "now-1h", RFC3339, or Unix seconds)
+- `time_to` (optional): Range end, or the evaluation time of an instant query, in the same formats (default: now)
+- `step` (optional): Range query resolution step (e.g., "15s", "1m")
 
 **Returns:** Query results with timestamps and values
 
@@ -372,20 +372,30 @@ Execute a LogQL query against a Loki datasource.
 - `connection_name` (required): Name of the Grafana connection
 - `datasource_uid` (required): UID of the Loki datasource
 - `query` (required): LogQL query string
-- `time_from` (optional): Start time (RFC3339 or relative like "now-1h")
-- `time_to` (optional): End time (RFC3339 or "now")
+- `time_from` (optional): Start time (relative like "now-1h", RFC3339, or Unix nanoseconds)
+- `time_to` (optional): End time in the same formats
 - `limit` (optional): Maximum number of log lines (default: 100)
+
+Relative times accept offsets in `s`, `m`, `h`, `d` and `w`. Rounding such as `now/d` is not supported.
 
 **Returns:** Log query results with timestamps and log lines
 
 ### `explore_query`
 Execute Grafana Explore queries via the `/api/ds/query` endpoint.
 
-> Note: This is the only tool that issues an HTTP POST (required by Grafana Explore). The call is still read-only and does not mutate Grafana state.
+> Note: This is the only tool that issues an HTTP POST (required by Grafana Explore). It does not mutate Grafana state.
+
+Grafana passes these queries to the datasource unchanged, so a SQL datasource would run any statement its database user may run. The tool therefore looks up each datasource's type in Grafana and refuses types whose queries can change data, including PostgreSQL, MySQL, SQL Server, InfluxDB and any type it does not know. Server-side SQL expressions are refused too. If a datasource uses a read-only database user, allow its type, as shown by `list_datasources`, for that connection:
+
+```yaml
+- connection_name: production_grafana
+  url: https://grafana.example.com
+  explore_extra_datasource_types: [grafana-postgresql-datasource]
+```
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `queries` (required): List of Explore query definitions (including datasource, `refId`, etc.)
+- `queries` (required): List of Explore query definitions (each with `refId` and `datasource.uid`)
 - `range_from` (optional): Relative or absolute start time (e.g., `now-6h`)
 - `range_to` (optional): End time (e.g., `now`)
 - `max_data_points` (optional): Maximum number of datapoints to request
@@ -725,6 +735,7 @@ Each connection in `connections.yaml` supports:
 - `description`: Human-readable description
 - `timeout`: Request timeout in seconds (default: 30)
 - `verify_ssl`: Verify SSL certificates (default: true)
+- `explore_extra_datasource_types` (optional): Datasource types that `explore_query` may reach in addition to the default ones (default: none). Only for read-only database users; see [`explore_query`](#explore_query)
 
 ### Environment Variables
 
@@ -746,7 +757,7 @@ The server implements a **secure-by-default model**:
 
 When launched via `mcp-read-only-grafana`, the server only performs HTTP GET requests:
 - **GET** - Read operations only (dashboards, datasources, alerts, users, teams, etc.)
-- **POST** - Limited to read-only query execution (`/api/ds/query` for Explore)
+- **POST** - Limited to query execution (`/api/ds/query` for Explore), and only for datasource types whose queries cannot change data, unless you allow more with `explore_extra_datasource_types`
 
 It is **impossible to modify, create, or delete any Grafana resources** in default mode.
 

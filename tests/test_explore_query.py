@@ -24,6 +24,10 @@ async def test_explore_query_builds_payload(monkeypatch):
     captured: dict[str, dict] = {}
 
     async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/datasources":
+            return httpx.Response(
+                200, json=[{"id": 1, "uid": "prometheus_uid", "type": "prometheus"}]
+            )
         captured["json"] = json.loads(request.content.decode())
         return httpx.Response(200, json={"results": {"A": {}}})
 
