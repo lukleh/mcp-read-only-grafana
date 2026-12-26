@@ -34,14 +34,16 @@ def register_alert_tools(
         connection_name: str, folder_uid: str | None = None
     ) -> str:
         """
-        List alert rules, optionally filtered by folder.
+        List alert rule definitions, optionally filtered by folder.
+
+        For their current state, use get_alert_rules_with_state.
 
         Args:
             connection_name: Name of the Grafana connection
             folder_uid: Optional folder UID to filter alerts
 
         Returns:
-            JSON string with list of alert rules and their status.
+            JSON string with list of alert rule definitions.
         """
         connector = get_connector(connectors, connection_name)
         alerts = await connector.list_alerts(folder_uid=folder_uid)
@@ -92,7 +94,8 @@ def register_alert_tools(
 
         Args:
             connection_name: Name of the Grafana connection
-            namespace: The namespace/folder name
+            namespace: UID of the folder. The keys of get_ruler_rules are folder
+                titles, which Grafana does not accept here.
 
         Returns:
             JSON string with dict mapping namespace to rule groups.
@@ -111,7 +114,8 @@ def register_alert_tools(
 
         Args:
             connection_name: Name of the Grafana connection
-            namespace: The namespace/folder name
+            namespace: UID of the folder. The keys of get_ruler_rules are folder
+                titles, which Grafana does not accept here.
             group_name: The rule group name
 
         Returns:
@@ -131,14 +135,17 @@ def register_alert_tools(
         """
         Get all alert rules with their current evaluation state.
 
-        This endpoint returns rules organized by namespace with their current state
-        (Normal, Pending, Alerting, NoData, Error). It's the same endpoint used by
-        Grafana's Alert List panel - useful for checking if an alert is working after creation.
+        A rule's state is firing, pending or inactive. By default, rules without data
+        or with a failing query are inactive, with `health` nodata or error. If the
+        rule's no_data_state or exec_err_state is Alerting, OK or KeepLast, only the
+        state of the entries in its `alerts` names the cause, such as
+        "Alerting (NoData)" or "Normal (Error)". It's the same endpoint used by Grafana's Alert List
+        panel - useful for checking if an alert is working after creation.
 
         Args:
             connection_name: Name of the Grafana connection
-            state: Optional filter by state (e.g., "firing", "pending", "inactive")
-            rule_name: Optional filter by rule name (partial match)
+            state: Optional filter by state: "firing", "pending" or "inactive"
+            rule_name: Optional filter by the exact, case-sensitive rule name
 
         Returns:
             JSON string with rules organized by namespace, each including state, health, and evaluation info.
@@ -200,11 +207,18 @@ def register_alert_tools(
 
         Args:
             connection_name: Name of the Grafana connection
-            rule_uid: Optional filter by specific rule UID
-            labels: Optional label matchers to filter history
-            from_time: Start time (ISO 8601 or relative like "now-1h")
-            to_time: End time (ISO 8601 or relative like "now")
-            limit: Maximum number of history entries to return
+            rule_uid: UID of the rule. Required, unless Grafana keeps its state
+                history in Loki
+            labels: Label matchers. Only applied when Grafana keeps its state
+                history in Loki; ignored otherwise
+            from_time: Start time (ISO 8601 or relative like "now-1h"). Without it,
+                everything up to to_time; a state history in Loki shortens that to
+                its maximum query length, 30 days by default
+            to_time: End time (ISO 8601 or relative like "now"). Without it,
+                everything up to the newest entry
+            limit: Maximum number of history entries to return, keeping the newest.
+                Grafana's default state history returns at most 100; one in Loki
+                returns 1000 by default and at most 5000
 
         Returns:
             JSON string with state history entries including timestamps and state transitions.

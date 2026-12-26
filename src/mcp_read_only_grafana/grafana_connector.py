@@ -1,4 +1,5 @@
 import logging
+import re
 from collections.abc import Iterable, Iterator
 from typing import Any, NoReturn
 from urllib.parse import quote, unquote
@@ -24,9 +25,21 @@ from .time_range import (
     is_relative_time,
     to_loki_time,
     to_prometheus_time,
+    to_unix_range,
 )
 
 logger = logging.getLogger(__name__)
+
+# The most that Grafana's search returns at once.
+SEARCH_PAGE_SIZE = 5000
+# The year 5138; larger numbers are microseconds.
+_LATEST_MILLISECONDS = 10**14
+# How Grafana refuses to change a provisioned resource. Not just "provenance",
+# which is also part of permission names and can be part of what the caller sent.
+_PROVENANCE_CONFLICT = re.compile(
+    r'"messageId":"alerting\.(provenanceMismatch|notifications\.invalidProvenance)"'
+    r'|"message":"cannot change provenance from '
+)
 
 
 def _segment(value: str) -> str:
@@ -89,6 +102,30 @@ def _iter_panels(dashboard: dict[str, Any]) -> Iterator[dict[str, Any]]:
         yield from panel.get("panels") or []
 
 
+def _normalize_history(history: dict[str, Any], limit: int | None) -> dict[str, Any]:
+    """Correct the times of a state history and keep its newest entries.
+
+    Grafana's default history returns microseconds in a column that is declared
+    as milliseconds, and ignores the limit.
+    """
+    columns = (history.get("data") or {}).get("values")
+    if not columns:
+        return history
+    names = [field["name"] for field in history["schema"]["fields"]]
+    position = names.index("time")
+    times = [
+        value // 1000 if value > _LATEST_MILLISECONDS else value
+        for value in columns[position]
+    ]
+    columns[position] = times
+    if limit is not None:
+        newest = sorted(range(len(times)), key=lambda row: times[row], reverse=True)
+        history["data"]["values"] = [
+            [column[row] for row in sorted(newest[:limit])] for column in columns
+        ]
+    return history
+
+
 class GrafanaConnector:
     """Async client for Grafana API.
 
@@ -102,6 +139,8 @@ class GrafanaConnector:
     Credentials are reloaded from the environment and cached session state before
     each request to support token rotation without server restart.
     """
+
+    PROVISIONING_PATH = "/api/v1/provisioning/"
 
     def __init__(self, connection: GrafanaConnection):
         self.connection = connection
@@ -195,7 +234,7 @@ class GrafanaConnector:
     @staticmethod
     def _is_alerting_provisioning_endpoint(endpoint: str) -> bool:
         """Return whether the endpoint uses Grafana alerting provisioning writes."""
-        return endpoint.startswith("/v1/provisioning/")
+        return f"/api{endpoint}".startswith(GrafanaConnector.PROVISIONING_PATH)
 
     def _write_headers(
         self,
@@ -249,14 +288,26 @@ class GrafanaConnector:
             PermissionDeniedError: For 403 responses
             GrafanaAPIError: For other HTTP errors
         """
+        message = e.response.text
+        if (
+            operation != "read"
+            and self.PROVISIONING_PATH in e.request.url.path
+            and _PROVENANCE_CONFLICT.search(message)
+        ):
+            message += (
+                " A provisioned resource can only be changed or deleted with "
+                "editable_in_ui=false, and not at all if it comes from a file."
+            )
         if e.response.status_code == 401:
             raise AuthenticationError(self.connection.connection_name)
         elif e.response.status_code == 403:
-            raise PermissionDeniedError(self.connection.connection_name, operation)
+            raise PermissionDeniedError(
+                self.connection.connection_name, operation, message
+            )
         else:
             raise GrafanaAPIError(
                 e.response.status_code,
-                e.response.text,
+                message,
                 self.connection.connection_name,
             )
 
@@ -543,26 +594,29 @@ class GrafanaConnector:
         return await self._post("/dashboards/db", json_payload=payload)
 
     async def list_folders(self) -> list[dict[str, Any]]:
-        """List all folders in Grafana"""
-        folders = await self._get("/folders")
+        """List all folders in Grafana, including nested ones"""
+        # GET /folders returns one level only.
+        folders: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            found = await self._get(
+                "/search", type="dash-folder", limit=SEARCH_PAGE_SIZE, page=page
+            )
+            folders.extend(found)
+            if len(found) < SEARCH_PAGE_SIZE:
+                break
+            page += 1
 
-        # Format folder information
-        formatted_folders = []
-        for folder in folders:
-            formatted = {
+        return [
+            {
                 "uid": folder.get("uid"),
                 "title": folder.get("title"),
                 "id": folder.get("id"),
                 "url": folder.get("url"),
-                "can_admin": folder.get("canAdmin", False),
-                "can_edit": folder.get("canEdit", False),
-                "can_save": folder.get("canSave", False),
-                "created": folder.get("created"),
-                "updated": folder.get("updated"),
+                "parent_uid": folder.get("folderUid"),
             }
-            formatted_folders.append(formatted)
-
-        return formatted_folders
+            for folder in folders
+        ]
 
     async def create_folder(
         self, title: str, uid: str | None = None, parent_uid: str | None = None
@@ -623,28 +677,30 @@ class GrafanaConnector:
             # 404 means unified alerting is not available; try legacy alerts
             return await self._list_legacy_alerts(folder_uid)
 
-        # Flatten the nested structure and filter by folder if specified
-        allowed_namespaces = None
         if folder_uid:
-            allowed_namespaces = await self._resolve_folder_namespaces(folder_uid)
+            # An unknown folder is an error, not a folder without alerts.
+            await self._get(f"/folders/{_segment(folder_uid)}")
 
+        # Flatten the nested structure and filter by folder if specified
         formatted_alerts = []
         for namespace, groups in rules.items():
-            if allowed_namespaces is not None and namespace not in allowed_namespaces:
-                continue
-
             for group in groups:
                 for rule in group.get("rules", []):
+                    # Not by the namespace: folders can share a title.
+                    rule_folder = rule.get("grafana_alert", {}).get("namespace_uid")
+                    if folder_uid and rule_folder != folder_uid:
+                        continue
+
                     formatted = {
                         "uid": rule.get("grafana_alert", {}).get("uid"),
                         "title": rule.get("grafana_alert", {}).get("title"),
                         "condition": rule.get("grafana_alert", {}).get("condition"),
                         "data": rule.get("grafana_alert", {}).get("data"),
                         "no_data_state": rule.get("grafana_alert", {}).get(
-                            "noDataState"
+                            "no_data_state"
                         ),
                         "exec_err_state": rule.get("grafana_alert", {}).get(
-                            "execErrState"
+                            "exec_err_state"
                         ),
                         "folder": namespace,
                         "evaluation_group": group.get("name"),
@@ -653,21 +709,6 @@ class GrafanaConnector:
                     formatted_alerts.append(formatted)
 
         return formatted_alerts
-
-    async def _resolve_folder_namespaces(self, folder_uid: str) -> set[str]:
-        """Match alert namespaces against either folder UID or folder title."""
-        namespaces = {folder_uid}
-        try:
-            folder = await self._get(f"/folders/{_segment(folder_uid)}")
-        except GrafanaAPIError as exc:
-            if exc.status_code != 404:
-                raise
-            return namespaces
-
-        title = folder.get("title")
-        if isinstance(title, str) and title:
-            namespaces.add(title)
-        return namespaces
 
     async def _list_legacy_alerts(
         self, folder_uid: str | None = None
@@ -866,18 +907,20 @@ class GrafanaConnector:
         if not queries:
             raise ValueError("queries must contain at least one query definition")
 
+        # Grafana reads these two from each query, not from the request.
+        defaults: dict[str, Any] = {}
+        if max_data_points is not None:
+            defaults["maxDataPoints"] = max_data_points
+        if interval_ms is not None:
+            defaults["intervalMs"] = interval_ms
         payload: dict[str, Any] = {
-            "queries": queries,
+            "queries": [defaults | query for query in queries],
         }
 
-        if range_from is not None:
-            payload["from"] = range_from
-        if range_to is not None:
-            payload["to"] = range_to
-        if max_data_points is not None:
-            payload["maxDataPoints"] = max_data_points
-        if interval_ms is not None:
-            payload["intervalMs"] = interval_ms
+        if range_from and range_from.strip():
+            payload["from"] = range_from.strip()
+        if range_to and range_to.strip():
+            payload["to"] = range_to.strip()
 
         if additional_options:
             reject_ambiguous_keys(
@@ -887,11 +930,18 @@ class GrafanaConnector:
             )
             # Avoid letting callers accidentally overwrite core keys
             for key, value in additional_options.items():
-                if key in payload:
+                if key in payload or key in ("maxDataPoints", "intervalMs"):
                     raise ValueError(
                         f"additional_options contains reserved key '{key}'"
                     )
                 payload[key] = value
+
+        # Without a complete range Grafana queries 1970 or refuses the request.
+        if "from" not in payload:
+            if "to" in payload:
+                raise ValueError("range_to needs range_from (e.g. 'now-1h')")
+            payload["from"] = "now-1h"
+        payload.setdefault("to", "now")
 
         await self._check_explore_datasources(queries)
         return await self._post("/ds/query", json_payload=payload)
@@ -976,7 +1026,11 @@ class GrafanaConnector:
         if per_page is not None:
             params["perpage"] = per_page
 
-        users = await self._get("/org/users", **params)
+        if params:
+            # GET /org/users ignores paging.
+            users = (await self._get("/org/users/search", **params))["orgUsers"]
+        else:
+            users = await self._get("/org/users")
         records = [dict(user) for user in users]
 
         if fields:
@@ -1051,7 +1105,7 @@ class GrafanaConnector:
         Get all rule groups for a specific namespace (folder).
 
         Args:
-            namespace: The namespace/folder name
+            namespace: UID of the folder
 
         Returns:
             Dict mapping namespace to list of rule groups
@@ -1063,7 +1117,7 @@ class GrafanaConnector:
         Get a specific alert rule group from a namespace.
 
         Args:
-            namespace: The namespace/folder name
+            namespace: UID of the folder
             group_name: The rule group name
 
         Returns:
@@ -1088,7 +1142,7 @@ class GrafanaConnector:
 
         Args:
             state: Optional filter by state (e.g., "firing", "pending", "inactive")
-            rule_name: Optional filter by rule name (partial match)
+            rule_name: Optional filter by the exact, case-sensitive rule name
 
         Returns:
             Dict with 'status' and 'data' containing groups organized by namespace,
@@ -1151,11 +1205,18 @@ class GrafanaConnector:
         transitions between Normal, Pending, Alerting, NoData, and Error states.
 
         Args:
-            rule_uid: Optional filter by specific rule UID
-            labels: Optional label matchers to filter history
-            from_time: Start time (ISO 8601 or relative like "now-1h")
-            to_time: End time (ISO 8601 or relative like "now")
-            limit: Maximum number of history entries to return
+            rule_uid: UID of the rule. Grafana's default state history requires it;
+                only the Loki state history does without
+            labels: Label matchers. Only the Loki state history applies them;
+                Grafana's default one ignores them
+            from_time: Start time (ISO 8601 or relative like "now-1h"). Without it,
+                everything up to to_time; the Loki state history shortens that to
+                its maximum query length, 30 days by default
+            to_time: End time (ISO 8601 or relative like "now"). Without it,
+                everything up to the newest entry
+            limit: Maximum number of history entries to return, keeping the newest.
+                Grafana's default state history returns at most 100; the Loki one
+                1000 by default and at most 5000
 
         Returns:
             Dict containing state history entries with timestamps and state transitions.
@@ -1166,15 +1227,18 @@ class GrafanaConnector:
         if labels:
             # Convert labels dict to query format
             for key, value in labels.items():
-                params[f"labels[{key}]"] = value
-        if from_time:
-            params["from"] = from_time
-        if to_time:
-            params["to"] = to_time
+                params[f"labels_{key}"] = value
+        # Always a full range: without one, the Loki state history searches 1970.
+        # It ends a minute ahead, so that a slow clock here hides no new entries.
+        # Not more: Grafana shortens a long range for Loki from the start.
+        params |= to_unix_range(from_time, to_time or "now+1m", current_time_ns(), "s")
         if limit is not None:
+            if limit < 1:
+                raise ValueError("limit must be at least 1")
             params["limit"] = limit
 
-        return await self._get("/v1/rules/history", **params)
+        history = await self._get("/v1/rules/history", **params)
+        return _normalize_history(history, limit)
 
     async def list_provisioned_alert_rules(self) -> list[dict[str, Any]]:
         """
@@ -1205,10 +1269,11 @@ class GrafanaConnector:
             alert_uid: UID of the alert rule to export
 
         Returns:
-            Alert rule in provisioning YAML format
+            Alert rule in provisioning format, as JSON
         """
         return await self._get(
-            f"/v1/provisioning/alert-rules/{_segment(alert_uid)}/export"
+            f"/v1/provisioning/alert-rules/{_segment(alert_uid)}/export",
+            format="json",  # YAML otherwise
         )
 
     async def export_all_alert_rules(self) -> dict[str, Any]:
@@ -1216,9 +1281,9 @@ class GrafanaConnector:
         Export all alert rules in provisioning format.
 
         Returns:
-            All alert rules in provisioning YAML format
+            All alert rules in provisioning format, as JSON
         """
-        return await self._get("/v1/provisioning/alert-rules/export")
+        return await self._get("/v1/provisioning/alert-rules/export", format="json")
 
     async def get_rule_group(self, folder_uid: str, group: str) -> dict[str, Any]:
         """
@@ -1244,10 +1309,11 @@ class GrafanaConnector:
             group: Name of the rule group
 
         Returns:
-            Rule group in provisioning YAML format
+            Rule group in provisioning format, as JSON
         """
         return await self._get(
-            f"/v1/provisioning/folder/{_segment(folder_uid)}/rule-groups/{_segment(group)}/export"
+            f"/v1/provisioning/folder/{_segment(folder_uid)}/rule-groups/{_segment(group)}/export",
+            format="json",
         )
 
     # Alert Rule Write Operations
@@ -1492,7 +1558,8 @@ class GrafanaConnector:
         Returns:
             List of notification template configurations
         """
-        return await self._get("/v1/provisioning/templates")
+        # Grafana answers null when there are none.
+        return await self._get("/v1/provisioning/templates") or []
 
     async def get_notification_template(self, name: str) -> dict[str, Any]:
         """
@@ -1657,7 +1724,7 @@ class GrafanaConnector:
         """List all dashboards in a specific folder"""
         params: dict[str, Any] = {
             "type": "dash-db",
-            "folderUids": folder_uid,
+            "folderUIDs": folder_uid,
         }
 
         if limit is not None:
@@ -1682,12 +1749,8 @@ class GrafanaConnector:
         tags: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """List annotations for a time range"""
-        params = {}
-
-        if time_from:
-            params["from"] = time_from
-        if time_to:
-            params["to"] = time_to
+        params: dict[str, Any] = {}
+        params |= to_unix_range(time_from, time_to, current_time_ns(), "ms")
         if dashboard_id is not None:
             params["dashboardId"] = dashboard_id
         if tags:
@@ -1700,6 +1763,7 @@ class GrafanaConnector:
             formatted = {
                 "id": ann.get("id"),
                 "dashboard_id": ann.get("dashboardId"),
+                "dashboard_uid": ann.get("dashboardUID"),
                 "panel_id": ann.get("panelId"),
                 "time": ann.get("time"),
                 "time_end": ann.get("timeEnd"),
@@ -1714,9 +1778,9 @@ class GrafanaConnector:
 
     async def get_dashboard_versions(self, dashboard_uid: str) -> list[dict[str, Any]]:
         """Get version history of a dashboard"""
-        versions = await self._get(
-            f"/dashboards/uid/{_segment(dashboard_uid)}/versions"
-        )
+        history = await self._get(f"/dashboards/uid/{_segment(dashboard_uid)}/versions")
+        # Grafana 11 wraps the list in an object; earlier versions return it bare.
+        versions = history["versions"] if isinstance(history, dict) else history
 
         formatted_versions = []
         for version in versions:

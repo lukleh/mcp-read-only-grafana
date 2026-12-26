@@ -32,7 +32,8 @@ When updating config-location documentation, keep these aligned:
 - `uv run mcp-read-only-grafana test-connection` checks all configured connections; pass a connection name to scope it.
 - `uv run pytest -q` runs the full test suite.
 - `uv run pytest tests/test_server.py -q` is a fast focused iteration loop.
-- `uv run pytest -v -m "not integration"` runs only unit tests, which need no credentials.
+- `uv run pytest -v -m "not integration and not e2e"` runs only unit tests, which need no credentials and no Docker.
+- `uv run pytest -v -m e2e` runs both commands over MCP against Grafana 11.6.16, Prometheus and Loki in Docker. It needs no credentials and takes under a minute.
 - `uv run pytest tests/test_integration_all_endpoints.py -v -m integration` runs the integration suite, which requires Grafana credentials.
 - `RUN_WRITE_TESTS=1 uv run pytest tests/test_integration_all_endpoints.py -v -m integration` runs the write-capable integration coverage.
 - `uv run pytest tests/test_integration_all_endpoints.py::TestAlertingProvisioningAPI -v` runs one integration category.
@@ -44,7 +45,7 @@ When updating config-location documentation, keep these aligned:
 management) are skipped by default. Set `RUN_WRITE_TESTS=1` to enable them, either exported or
 inline for a single run. Accepted values: `1`, `true`, `yes`, `on` (case-insensitive).
 
-Write-capable test coverage:
+Write-capable coverage of the integration suite:
 - `test_list_users` - Requires org admin permissions
 - `test_list_teams` - Requires org admin permissions
 - `TestAlertingProvisioningAPI` - All 16 provisioning API endpoints (requires Grafana admin)
@@ -189,7 +190,7 @@ See `connections.yaml.sample` for the authoritative description of the fields.
 Target Python 3.11+ with four-space indentation, explicit type hints, and concise docstrings when behavior is not obvious. Use `snake_case` for modules, functions, tests, and config keys; use `PascalCase` for classes and Pydantic models. Keep domain logic in the existing tool modules rather than collapsing it back into `server.py`, and preserve the shared connector and validation helpers instead of duplicating request or auth checks.
 
 ## Testing Guidelines
-Pytest uses `unit` and `integration` markers from `pyproject.toml`. Add or update tests for any change to credential precedence, session refresh, pagination, dashboard traversal, or write-capable endpoint gating. When touching write functionality, keep both the default read-only behavior and the `mcp-grafana-write` path covered, and only rely on `RUN_WRITE_TESTS=1` for cases that truly need privileged live credentials.
+Pytest uses `unit`, `integration` and `e2e` markers from `pyproject.toml`. `tests/test_e2e_grafana.py` is the main proof that a tool works: mocked tests only show what is sent, not whether Grafana understands it. Every new tool has to be added there, or the suite fails. It skips without Docker, except in CI, where it fails. The integration suite turns HTTP errors into skips, so a pass there proves less. Add or update tests for any change to credential precedence, session refresh, pagination, dashboard traversal, or write-capable endpoint gating. When touching write functionality, keep both the default read-only behavior and the `mcp-grafana-write` path covered, and only rely on `RUN_WRITE_TESTS=1` for cases that truly need privileged live credentials.
 
 ## Releasing
 

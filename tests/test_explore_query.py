@@ -61,11 +61,12 @@ async def test_explore_query_builds_payload(monkeypatch):
     assert result == {"results": {"A": {}}}
     assert captured["json"]["from"] == "now-1h"
     assert captured["json"]["to"] == "now"
-    assert captured["json"]["maxDataPoints"] == 500
-    assert captured["json"]["intervalMs"] == 1000
     assert captured["json"]["requestId"] == "1"
     assert captured["json"]["timezone"] == "utc"
     query_payload = captured["json"]["queries"][0]
+    # Grafana reads these two from the query, not from the request.
+    assert query_payload["maxDataPoints"] == 500
+    assert query_payload["intervalMs"] == 1000
     assert query_payload["refId"] == "A"
     assert query_payload["expr"] == "rate(http_requests_total[5m])"
 
@@ -84,10 +85,13 @@ async def test_explore_query_rejects_conflicting_option(monkeypatch):
 
     connector = GrafanaConnector(connection)
 
-    with pytest.raises(ValueError):
-        await connector.explore_query(
-            queries=[{"refId": "A", "datasource": {"uid": "x", "type": "prometheus"}}],
-            additional_options={"queries": []},
-        )
+    for option in ({"queries": []}, {"maxDataPoints": 5}, {"intervalMs": 5}):
+        with pytest.raises(ValueError, match="reserved key"):
+            await connector.explore_query(
+                queries=[
+                    {"refId": "A", "datasource": {"uid": "x", "type": "prometheus"}}
+                ],
+                additional_options=option,
+            )
 
     await connector.client.aclose()

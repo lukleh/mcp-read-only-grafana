@@ -18,6 +18,17 @@ from ..grafana_connector import GrafanaConnector
 from ..validation import get_connector, surface_tool_errors
 
 
+def _failed_health_check(body: str) -> dict[str, Any] | None:
+    """Return the result of a check that ran and failed; Grafana sends it as 400."""
+    try:
+        result = json.loads(body)
+    except ValueError:
+        return None
+    if isinstance(result, dict) and result.get("status") in ("ERROR", "UNKNOWN"):
+        return result
+    return None
+
+
 async def _get_datasource_health_result(
     connector: GrafanaConnector,
     datasource_uid: str,
@@ -26,20 +37,22 @@ async def _get_datasource_health_result(
     try:
         return await connector.get_datasource_health(datasource_uid)
     except GrafanaAPIError as exc:
-        if exc.status_code != 404:
+        if exc.status_code == 400 and (unhealthy := _failed_health_check(exc.message)):
+            return unhealthy
+        # Grafana 11 answers 500 for an unknown UID or an unavailable plugin.
+        if exc.status_code not in (404, 500):
             raise
+        failure = exc
 
-    try:
-        datasources = await connector.list_datasources()
-    except Exception:
-        datasources = []
-
+    datasources = await connector.list_datasources()
     datasource = next(
         (item for item in datasources if item.get("uid") == datasource_uid),
         None,
     )
 
     if datasource:
+        if failure.status_code == 500 and "plugin.unavailable" not in failure.message:
+            raise failure
         return {
             "status": "unsupported",
             "supported": False,
@@ -48,9 +61,8 @@ async def _get_datasource_health_result(
             "datasource_name": datasource.get("name"),
             "datasource_type": datasource.get("type"),
             "message": (
-                "Grafana returned 404 for the datasource health endpoint. "
-                "This usually means the datasource plugin does not implement "
-                "/api/datasources/uid/:uid/health."
+                "Grafana cannot check this datasource: its plugin is not "
+                "installed or has no health check."
             ),
         }
 
@@ -60,8 +72,8 @@ async def _get_datasource_health_result(
         "reason": "datasource_uid_not_found",
         "datasource_uid": datasource_uid,
         "message": (
-            "Grafana returned 404 for the datasource health endpoint and the "
-            "datasource UID was not present in the datasource list."
+            "Grafana could not check this datasource, and its UID is not in the "
+            "datasource list."
         ),
     }
 
@@ -195,10 +207,14 @@ def register_datasource_tools(
         Args:
             connection_name: Name of the Grafana connection
             queries: List of Explore query definitions, each with a datasource uid
-            range_from: Optional relative or absolute start time (e.g., 'now-6h')
-            range_to: Optional end time (e.g., 'now')
-            max_data_points: Optional maximum number of datapoints to request
-            interval_ms: Optional query interval in milliseconds
+            range_from: Start time, relative (e.g., 'now-6h') or Unix milliseconds
+                (default: 'now-1h')
+            range_to: End time in the same formats (default: 'now')
+            max_data_points: Approximate number of datapoints to aim for. Loki
+                ignores it; use interval_ms there. A value inside a query wins
+            interval_ms: Query interval in milliseconds. For Prometheus a minimum:
+                the step is longer when max_data_points (about 100 if not set)
+                requires it. A value inside a query wins
             additional_options: Extra fields to merge into the request body
 
         Returns:

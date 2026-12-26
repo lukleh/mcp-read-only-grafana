@@ -284,8 +284,13 @@ def register_admin_tools(
             dashboard: Raw Grafana dashboard model JSON (for example a repo dashboard file)
             folder_uid: Optional folder UID override for the save target
             folder_id: Optional folder ID override for the save target
-            message: Optional dashboard version history message
-            overwrite: Set true to overwrite an existing dashboard with the same UID
+            message: Optional version history message for an update. Grafana records
+                "Initial save" for a new dashboard
+            overwrite: Only matters for a model whose id exists and whose uid is
+                missing or unused: true replaces that dashboard even if it has newer
+                changes. A new uid also changes its UID, with or without overwrite.
+                A dashboard whose UID exists is always replaced, even if it has
+                newer changes
 
         Returns:
             JSON string with Grafana's save-dashboard response (id, uid, url, version, status).
@@ -379,8 +384,9 @@ def register_admin_tools(
             connection_name: Name of the Grafana connection
             alert_uid: UID of the alert rule to update
             rule: Updated alert rule configuration
-            editable_in_ui: Keep the updated alert editable in the Grafana UI.
-                Defaults to True. Set to False to keep Grafana's provisioned behavior.
+            editable_in_ui: True (default) keeps the resource editable in the Grafana
+                UI, but is refused if it is already provisioned. False locks it as
+                provisioned.
 
         Returns:
             JSON string with the updated alert rule.
@@ -406,12 +412,11 @@ def register_admin_tools(
         Args:
             connection_name: Name of the Grafana connection
             alert_uid: UID of the alert rule to delete
-            editable_in_ui: Keep related provisioning resources editable in the
-                Grafana UI. Defaults to True. Set to False to keep Grafana's
-                provisioned behavior.
+            editable_in_ui: Set to False to delete a provisioned resource, which
+                True (default) cannot.
 
         Returns:
-            JSON string confirming deletion.
+            JSON string confirming deletion, even if there was nothing to delete.
         """
         connector = get_connector(connectors, connection_name)
         result = await connector.delete_alert_rule(
@@ -436,10 +441,12 @@ def register_admin_tools(
             connection_name: Name of the Grafana connection
             folder_uid: UID of the folder
             group: Name of the rule group
-            config: Rule group configuration (folderUid, interval, rules, title)
-            editable_in_ui: Keep the rule group and its alerts editable in the
-                Grafana UI. Defaults to True. Set to False to keep Grafana's
-                provisioned behavior.
+            config: Interval in seconds and optionally rules. Without rules, or with
+                an empty list, the existing ones stay. A list of rules replaces all
+                of them: rules left out are deleted. A title does not rename the group
+            editable_in_ui: True (default) keeps the group and its rules editable in
+                the Grafana UI, and unlocks provisioned ones. False locks them as
+                provisioned.
 
         Returns:
             JSON string with the updated rule group.
@@ -498,11 +505,12 @@ def register_admin_tools(
             connection_name: Name of the Grafana connection
             uid: UID of the contact point to update
             contact_point: Updated contact point configuration
-            editable_in_ui: Keep the contact point editable in the Grafana UI.
-                Defaults to True. Set to False to keep Grafana's provisioned behavior.
+            editable_in_ui: True (default) keeps the resource editable in the Grafana
+                UI, but is refused if it is already provisioned. False locks it as
+                provisioned.
 
         Returns:
-            JSON string with the updated contact point.
+            Grafana's confirmation. Read the result with list_contact_points.
         """
         connector = get_connector(connectors, connection_name)
         result = await connector.update_contact_point(
@@ -525,12 +533,10 @@ def register_admin_tools(
         Args:
             connection_name: Name of the Grafana connection
             uid: UID of the contact point to delete
-            editable_in_ui: Keep related provisioning resources editable in the
-                Grafana UI. Defaults to True. Set to False to keep Grafana's
-                provisioned behavior.
+            editable_in_ui: Has no effect on Grafana 11.6.
 
         Returns:
-            JSON string confirming deletion.
+            JSON string confirming deletion, even if there was nothing to delete.
         """
         connector = get_connector(connectors, connection_name)
         result = await connector.delete_contact_point(
@@ -556,12 +562,12 @@ def register_admin_tools(
         Args:
             connection_name: Name of the Grafana connection
             policies: Notification policy tree configuration (Route object)
-            editable_in_ui: Keep the notification policy tree editable in the
-                Grafana UI. Defaults to True. Set to False to keep Grafana's
-                provisioned behavior.
+            editable_in_ui: True (default) keeps the resource editable in the Grafana
+                UI, but is refused if it is already provisioned. False locks it as
+                provisioned.
 
         Returns:
-            JSON string with the updated notification policies.
+            Grafana's confirmation. Read the result with get_notification_policies.
         """
         connector = get_connector(connectors, connection_name)
         result = await connector.set_notification_policies(
@@ -581,9 +587,8 @@ def register_admin_tools(
 
         Args:
             connection_name: Name of the Grafana connection
-            editable_in_ui: Keep the notification policy tree editable in the
-                Grafana UI. Defaults to True. Set to False to keep Grafana's
-                provisioned behavior.
+            editable_in_ui: Set to False to delete a provisioned resource, which
+                True (default) cannot.
 
         Returns:
             JSON string confirming deletion.
@@ -639,8 +644,9 @@ def register_admin_tools(
             connection_name: Name of the Grafana connection
             name: Name of the mute timing to update
             mute_timing: Updated mute timing configuration
-            editable_in_ui: Keep the mute timing editable in the Grafana UI.
-                Defaults to True. Set to False to keep Grafana's provisioned behavior.
+            editable_in_ui: True (default) keeps the resource editable in the Grafana
+                UI, but is refused if it is already provisioned. False locks it as
+                provisioned.
 
         Returns:
             JSON string with the updated mute timing.
@@ -666,12 +672,11 @@ def register_admin_tools(
         Args:
             connection_name: Name of the Grafana connection
             name: Name of the mute timing to delete
-            editable_in_ui: Keep related provisioning resources editable in the
-                Grafana UI. Defaults to True. Set to False to keep Grafana's
-                provisioned behavior.
+            editable_in_ui: Set to False to delete a provisioned resource, which
+                True (default) cannot.
 
         Returns:
-            JSON string confirming deletion.
+            JSON string confirming deletion, even if there was nothing to delete.
         """
         connector = get_connector(connectors, connection_name)
         result = await connector.delete_mute_timing(
@@ -699,8 +704,9 @@ def register_admin_tools(
             connection_name: Name of the Grafana connection
             name: Name of the template
             template: Template configuration (requires: template field with content)
-            editable_in_ui: Keep the notification template editable in the Grafana UI.
-                Defaults to True. Set to False to keep Grafana's provisioned behavior.
+            editable_in_ui: True (default) keeps the resource editable in the Grafana
+                UI, but is refused if it is already provisioned. False locks it as
+                provisioned.
 
         Returns:
             JSON string with the created/updated template.
@@ -726,12 +732,11 @@ def register_admin_tools(
         Args:
             connection_name: Name of the Grafana connection
             name: Name of the template to delete
-            editable_in_ui: Keep related provisioning resources editable in the
-                Grafana UI. Defaults to True. Set to False to keep Grafana's
-                provisioned behavior.
+            editable_in_ui: Set to False to delete a provisioned resource, which
+                True (default) cannot.
 
         Returns:
-            JSON string confirming deletion.
+            JSON string confirming deletion, even if there was nothing to delete.
         """
         connector = get_connector(connectors, connection_name)
         result = await connector.delete_notification_template(

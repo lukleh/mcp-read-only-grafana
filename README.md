@@ -10,7 +10,7 @@ A secure MCP (Model Context Protocol) server for Grafana with a read-only defaul
 > - Rotated session state: `~/.local/state/lukleh/mcp-read-only-grafana/session_tokens.json`
 > - Cache: `~/.cache/lukleh/mcp-read-only-grafana/`
 
-**Compatibility:** Targeted and tested against Grafana 9.5.x. Newer versions (e.g., 10.x) should work for read-only endpoints but may expose extra fields not covered here.
+**Compatibility:** Targeted and tested against Grafana 11.6.16. Other versions may work but are not tested.
 
 ## Features
 
@@ -314,12 +314,12 @@ Get simplified panel information from a dashboard. Returns basic panel metadata 
 **Returns:** List of panels with IDs, titles, types, and descriptions
 
 ### `list_folders`
-List all folders in Grafana.
+List all folders in Grafana, including nested ones.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
 
-**Returns:** Folder hierarchy with IDs and titles
+**Returns:** Folders with UIDs, titles, URLs and the UID of their parent folder
 
 ### `list_folder_dashboards`
 List all dashboards within a specific folder.
@@ -344,7 +344,7 @@ List configured data sources.
 ### `get_datasource_health`
 Run the datasource-specific Grafana health check when the datasource plugin supports it.
 
-> **Note:** Not every datasource plugin implements `GET /api/datasources/uid/:uid/health`. When Grafana returns `404`, the MCP returns a structured `unsupported` or `not_found` result instead of surfacing the raw error.
+> **Note:** Not every datasource plugin implements `GET /api/datasources/uid/:uid/health`. In that case, or when the datasource does not exist, the MCP returns a structured `unsupported` or `not_found` result instead of Grafana's raw error.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
@@ -396,22 +396,22 @@ Grafana passes these queries to the datasource unchanged, so a SQL datasource wo
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
 - `queries` (required): List of Explore query definitions (each with `refId` and `datasource.uid`)
-- `range_from` (optional): Relative or absolute start time (e.g., `now-6h`)
-- `range_to` (optional): End time (e.g., `now`)
-- `max_data_points` (optional): Maximum number of datapoints to request
-- `interval_ms` (optional): Query interval in milliseconds
+- `range_from` (optional): Start time, relative (e.g., `now-6h`) or Unix milliseconds (default: `now-1h`)
+- `range_to` (optional): End time in the same formats (default: `now`)
+- `max_data_points` (optional): Approximate number of datapoints to aim for. Loki ignores it; use `interval_ms` there. A value inside a query wins
+- `interval_ms` (optional): Query interval in milliseconds. For Prometheus a minimum: the step is longer when `max_data_points` (about 100 if not set) requires it. A value inside a query wins
 - `additional_options` (optional): Extra request fields that must not overlap with reserved keys
 
 **Returns:** Raw Explore results as returned by Grafana
 
 ### `list_alerts`
-List alert rules.
+List alert rule definitions. For their current state, use `get_alert_rules_with_state`.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `folder_uid` (optional): Filter alerts by folder
+- `folder_uid` (optional): Filter alerts by folder. An unknown folder is an error
 
-**Returns:** Alert rules with status and conditions
+**Returns:** Alert rule definitions with their conditions
 
 ### `get_alert_rule_by_uid`
 Get a specific alert rule by its UID.
@@ -427,10 +427,10 @@ Get all alert rules with their current evaluation state. This is the same endpoi
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `state` (optional): Filter by state (e.g., "firing", "pending", "inactive")
-- `rule_name` (optional): Filter by rule name (partial match)
+- `state` (optional): Filter by state: "firing", "pending" or "inactive". By default, rules without data or with a failing query are "inactive", with `health` nodata or error. If the rule's `no_data_state` or `exec_err_state` is Alerting, OK or KeepLast, only the state of the entries in its `alerts` names the cause, such as "Alerting (NoData)"
+- `rule_name` (optional): Filter by the exact, case-sensitive rule name
 
-**Returns:** Rules organized by namespace with current state (Normal, Pending, Alerting, NoData, Error), health status, and evaluation info
+**Returns:** Rules organized by namespace with current state (firing, pending, inactive), health (ok, nodata, error), and evaluation info
 
 ### `get_firing_alerts`
 Get currently firing alert instances from Alertmanager. Returns alerts that have transitioned from Pending to Firing state.
@@ -449,11 +449,11 @@ Get alert state transition history. Useful for debugging alert behavior and unde
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `rule_uid` (optional): Filter by specific rule UID
-- `labels` (optional): Label matchers to filter history
-- `from_time` (optional): Start time (ISO 8601 or relative like "now-1h")
-- `to_time` (optional): End time (ISO 8601 or relative like "now")
-- `limit` (optional): Maximum number of history entries
+- `rule_uid` (optional): UID of the rule. Required, unless Grafana keeps its state history in Loki
+- `labels` (optional): Label matchers. Only applied when Grafana keeps its state history in Loki
+- `from_time` (optional): Start time (ISO 8601 or relative like "now-1h"). Without it, everything up to `to_time`; a state history in Loki shortens that to its maximum query length, 30 days by default
+- `to_time` (optional): End time (ISO 8601 or relative like "now"). Without it, everything up to the newest entry
+- `limit` (optional): Maximum number of history entries, keeping the newest. Grafana's default state history returns at most 100; one in Loki returns 1000 by default and at most 5000. A narrower time range can reach older ones
 
 **Returns:** State history entries with timestamps and state transitions (Normal, Pending, Alerting, NoData, Error)
 
@@ -470,8 +470,8 @@ List annotations (events marked on dashboards).
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `time_from` (optional): Start time for annotation search
-- `time_to` (optional): End time for annotation search
+- `time_from` (optional): Start time (relative like "now-1h", RFC3339, or Unix seconds or milliseconds)
+- `time_to` (optional): End time in the same formats (default: now)
 - `dashboard_id` (optional): Filter by dashboard ID
 - `tags` (optional): List of tags to filter by
 
@@ -495,9 +495,9 @@ Get current organization information.
 **Returns:** Organization name and ID
 
 ### `get_current_user`
-Return the profile for the currently authenticated Grafana user (name, login, email, role, theme, etc.).
+Return the profile for the currently authenticated Grafana user (name, login, email, theme, etc.).
 
-> **Note:** This endpoint only works with session-based authentication. API keys are service account tokens and are not associated with a user profile. When API key auth is in use, the MCP returns a structured `unavailable` result instead of surfacing Grafana's raw `404` response.
+> **Note:** With a service-account token this is the service account's own profile.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
@@ -537,6 +537,8 @@ depends on the specific endpoint.
 
 > **Warning:** These tools can create, modify, and delete Grafana resources. Use with caution.
 
+> **Provisioned resources:** alerting resources written with `editable_in_ui: false` can only be changed or deleted with `editable_in_ui: false` as well. The default `true` does not unlock them. The exceptions are `update_rule_group`, where `true` unlocks the rules, and `delete_contact_point`, which ignores the setting. Deleting something that does not exist also reports success.
+
 ### Dashboards
 
 #### `save_dashboard`
@@ -549,8 +551,8 @@ When the dashboard UID already exists, the server first fetches the live dashboa
 - `dashboard` (required): Raw Grafana dashboard model JSON object
 - `folder_uid` (optional): Folder UID override for the save target
 - `folder_id` (optional): Folder ID override for the save target
-- `message` (optional): Dashboard version history message
-- `overwrite` (optional): Set to `true` to overwrite an existing dashboard with the same UID
+- `message` (optional): Version history message for an update. Grafana records "Initial save" for a new dashboard
+- `overwrite` (optional): Only matters for a model whose `id` exists and whose `uid` is missing or unused: `true` replaces that dashboard even if it has newer changes. A new `uid` also changes its UID, with or without `overwrite`. A dashboard whose UID exists is always replaced, even if it has newer changes
 
 **Returns:** Grafana's save-dashboard response with `id`, `uid`, `url`, `status`, and `version`
 
@@ -584,7 +586,7 @@ Update an existing alert rule.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `rule_uid` (required): UID of the alert rule to update
+- `alert_uid` (required): UID of the alert rule to update
 - `rule` (required): Updated alert rule definition (JSON object)
 - `editable_in_ui` (optional): Defaults to `true` and keeps the alert editable in the Grafana UI. Set to `false` to keep Grafana's provisioned behavior
 
@@ -595,19 +597,19 @@ Delete an alert rule.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `rule_uid` (required): UID of the alert rule to delete
-- `editable_in_ui` (optional): Defaults to `true` and keeps related provisioning resources editable in the Grafana UI. Set to `false` to keep Grafana's provisioned behavior
+- `alert_uid` (required): UID of the alert rule to delete
+- `editable_in_ui` (optional): Set to `false` to delete a provisioned resource, which the default `true` cannot
 
 **Returns:** Confirmation of deletion
 
 #### `update_rule_group`
-Update a rule group's interval configuration.
+Update a rule group's interval, and optionally replace its rules.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
 - `folder_uid` (required): UID of the folder containing the rule group
-- `group_name` (required): Name of the rule group
-- `config` (required): Rule group configuration (JSON object with `interval`, etc.)
+- `group` (required): Name of the rule group
+- `config` (required): Rule group configuration (JSON object with `interval` in seconds and optionally `rules`). Without `rules`, the existing ones stay; a list of rules replaces all of them, so rules left out are deleted
 - `editable_in_ui` (optional): Defaults to `true` and keeps the rule group and its alerts editable in the Grafana UI. Set to `false` to keep Grafana's provisioned behavior
 
 **Returns:** Updated rule group configuration
@@ -629,19 +631,19 @@ Update an existing contact point.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `contact_point_uid` (required): UID of the contact point to update
+- `uid` (required): UID of the contact point to update
 - `contact_point` (required): Updated contact point definition (JSON object)
 - `editable_in_ui` (optional): Defaults to `true` and keeps the contact point editable in the Grafana UI. Set to `false` to keep Grafana's provisioned behavior
 
-**Returns:** Updated contact point
+**Returns:** Grafana's confirmation; read the result with `list_contact_points`
 
 #### `delete_contact_point`
 Delete a contact point.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `contact_point_uid` (required): UID of the contact point to delete
-- `editable_in_ui` (optional): Defaults to `true` and keeps related provisioning resources editable in the Grafana UI. Set to `false` to keep Grafana's provisioned behavior
+- `uid` (required): UID of the contact point to delete
+- `editable_in_ui` (optional): Has no effect on Grafana 11.6
 
 **Returns:** Confirmation of deletion
 
@@ -655,7 +657,7 @@ Set the entire notification policy tree.
 - `policies` (required): Notification policy tree (JSON object)
 - `editable_in_ui` (optional): Defaults to `true` and keeps the notification policy tree editable in the Grafana UI. Set to `false` to keep Grafana's provisioned behavior
 
-**Returns:** Updated notification policies
+**Returns:** Grafana's confirmation; read the result with `get_notification_policies`
 
 #### `delete_notification_policies`
 Reset notification policies to default.
@@ -683,7 +685,7 @@ Update an existing mute timing.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `mute_timing_name` (required): Name of the mute timing to update
+- `name` (required): Name of the mute timing to update
 - `mute_timing` (required): Updated mute timing definition (JSON object)
 - `editable_in_ui` (optional): Defaults to `true` and keeps the mute timing editable in the Grafana UI. Set to `false` to keep Grafana's provisioned behavior
 
@@ -694,8 +696,8 @@ Delete a mute timing.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `mute_timing_name` (required): Name of the mute timing to delete
-- `editable_in_ui` (optional): Defaults to `true` and keeps related provisioning resources editable in the Grafana UI. Set to `false` to keep Grafana's provisioned behavior
+- `name` (required): Name of the mute timing to delete
+- `editable_in_ui` (optional): Set to `false` to delete a provisioned resource, which the default `true` cannot
 
 **Returns:** Confirmation of deletion
 
@@ -706,7 +708,7 @@ Create or update a notification template.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `template_name` (required): Name of the template
+- `name` (required): Name of the template
 - `template` (required): Template definition (JSON object with `template` field)
 - `editable_in_ui` (optional): Defaults to `true` and keeps the notification template editable in the Grafana UI. Set to `false` to keep Grafana's provisioned behavior
 
@@ -717,8 +719,8 @@ Delete a notification template.
 
 **Parameters:**
 - `connection_name` (required): Name of the Grafana connection
-- `template_name` (required): Name of the template to delete
-- `editable_in_ui` (optional): Defaults to `true` and keeps related provisioning resources editable in the Grafana UI. Set to `false` to keep Grafana's provisioned behavior
+- `name` (required): Name of the template to delete
+- `editable_in_ui` (optional): Set to `false` to delete a provisioned resource, which the default `true` cannot
 
 **Returns:** Confirmation of deletion
 

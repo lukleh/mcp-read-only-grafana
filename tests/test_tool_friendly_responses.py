@@ -1,5 +1,6 @@
 """Tests for MCP tool-level friendly fallback responses."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -115,9 +116,43 @@ async def test_get_datasource_health_result_reraises_non_404_errors():
         datasource_health_error=GrafanaAPIError(
             500, '{"message":"Unable to load datasource metadata"}', "test"
         ),
+        datasources=[{"uid": "prom-1", "name": "prom", "type": "prometheus"}],
     )
 
     with pytest.raises(GrafanaAPIError) as exc_info:
         await _get_datasource_health_result(connector, "prom-1")
 
     assert exc_info.value.status_code == 500
+
+
+@pytest.mark.asyncio
+async def test_get_datasource_health_result_does_not_hide_a_failed_lookup():
+    """Without the datasource list, "not found" would be a guess."""
+
+    class Failing(StubConnector):
+        async def list_datasources(self):
+            raise GrafanaAPIError(503, "down", "test")
+
+    connector = Failing(datasource_health_error=GrafanaAPIError(404, "", "test"))
+    with pytest.raises(GrafanaAPIError) as exc_info:
+        await _get_datasource_health_result(connector, "prom-1")
+
+    assert exc_info.value.status_code == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["not json", '["ERROR"]', '{"message":"bad"}'])
+async def test_get_datasource_health_result_reraises_other_bad_requests(body):
+    connector = StubConnector(datasource_health_error=GrafanaAPIError(400, body, "x"))
+    with pytest.raises(GrafanaAPIError):
+        await _get_datasource_health_result(connector, "prom-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["ERROR", "UNKNOWN"])
+async def test_get_datasource_health_result_returns_a_failed_check(status):
+    """Grafana sends UNKNOWN for a datasource whose settings are incomplete."""
+    body = json.dumps({"message": "Health check failed", "status": status})
+    connector = StubConnector(datasource_health_error=GrafanaAPIError(400, body, "x"))
+    result = await _get_datasource_health_result(connector, "es")
+    assert result == {"message": "Health check failed", "status": status}

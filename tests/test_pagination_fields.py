@@ -76,10 +76,11 @@ async def test_list_users_supports_pagination_and_field_projection(monkeypatch):
     captured: dict[str, dict] = {}
 
     async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/org/users/search"
         captured["params"] = dict(request.url.params)
         return httpx.Response(
             200,
-            json=[
+            json={"orgUsers": [
                 {
                     "userId": 1,
                     "email": "ops@example.com",
@@ -89,7 +90,7 @@ async def test_list_users_supports_pagination_and_field_projection(monkeypatch):
                     "lastSeenAt": "2024-01-01T00:00:00Z",
                     "lastSeenAtAge": "30d",
                 }
-            ],
+            ]},
         )
 
     connector = GrafanaConnector(connection)
@@ -335,7 +336,7 @@ async def test_list_folder_dashboards_allows_additional_grafana_search_fields(
     )
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.params["folderUids"] == "folder-1"
+        assert request.url.params["folderUIDs"] == "folder-1"
         return httpx.Response(
             200,
             json=[

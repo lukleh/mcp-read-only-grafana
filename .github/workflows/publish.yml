@@ -46,7 +46,12 @@ jobs:
 
     - name: Run tests
       run: |
-        uv run pytest -q
+        uv run pytest -q -m "not e2e"
+
+    - name: Run end-to-end tests against Grafana in Docker
+      if: matrix.python-version == '3.12'
+      run: |
+        uv run pytest -v -m e2e
 
   package-smoke:
     runs-on: ubuntu-latest

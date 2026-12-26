@@ -83,6 +83,7 @@ python_functions = ["test_*"]
 asyncio_mode = "auto"
 markers = [
     "integration: marks tests as integration tests (require live Grafana instance)",
+    "e2e: marks tests that run the commands against Grafana in Docker",
     "unit: marks tests as unit tests (no external dependencies)",
 ]
 

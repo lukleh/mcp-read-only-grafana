@@ -54,17 +54,15 @@ def register_user_tools(
         """
         Get profile information for the authenticated Grafana user.
 
-        Note: This endpoint only works with session-based authentication.
-        API keys are service account tokens and are not associated with a
-        user profile. When using API key auth, this will return a 404 error.
+        With a service-account token this is the service account's own profile.
 
         Args:
             connection_name: Name of the Grafana connection
 
         Returns:
-            JSON string describing the current user (id, login, email, role, etc.).
-            When the connection uses API key auth, returns a structured
-            explanation instead of surfacing Grafana's raw 404 response.
+            JSON string describing the current user (id, uid, login, email, etc.).
+            If Grafana has no profile for the token (404), a structured
+            explanation instead.
         """
         connector = get_connector(connectors, connection_name)
         user = await _get_current_user_result(connector)
@@ -155,8 +153,9 @@ def register_user_tools(
 
         Args:
             connection_name: Name of the Grafana connection
-            time_from: Start time for annotations
-            time_to: End time for annotations
+            time_from: Start time (relative like "now-1h", RFC3339, or Unix
+                seconds or milliseconds)
+            time_to: End time in the same formats (default: now)
             dashboard_id: Filter by dashboard ID
             tags: Filter by tags
 
