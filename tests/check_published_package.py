@@ -1,32 +1,40 @@
 """Install mcp-read-only-grafana from PyPI the way users do, and use it over MCP.
 
-The other checks run the code of this repository, mostly with the locked
-dependencies. Users get the published package with the newest dependencies it
-allows, so a new release of one of those can break an install that no change
-here would show. A web server on this machine stands in for Grafana.
+A new release of a dependency can break the published package without a change
+in this repository. The other checks run only when something changes here, and
+they do not use the server over MCP from an installed package.
+
+A web server on this machine stands in for Grafana.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 TOKEN = "made-up-token"
+TIMEOUT_S = 120
 ANSWER = [{"uid": "f1", "title": "From the service", "type": "dash-folder"}]
 
-# The path and the Authorization header of each request.
-REQUESTS: list[tuple[str, str | None]] = []
+# The path, the parameters and the Authorization header of each request.
+REQUESTS: list[tuple[str, dict[str, str], str | None]] = []
 
 
 class Service(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        REQUESTS.append((self.path.partition("?")[0], self.headers["Authorization"]))
+        url = urlsplit(self.path)
+        REQUESTS.append(
+            (url.path, dict(parse_qsl(url.query)), self.headers["Authorization"])
+        )
         body = json.dumps(ANSWER).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -50,6 +58,13 @@ def ask(server: subprocess.Popen[str], number: int, method: str, params: dict) -
     raise SystemExit(f"The server ended without answering {method}.")
 
 
+def stop(server: subprocess.Popen[str]) -> None:
+    """Stop uvx and the server that it started, which outlives a killed uvx."""
+    # macOS reports a group that has ended already as a missing permission.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(server.pid, signal.SIGKILL)
+
+
 def check(command: str, python: str, home: Path, url: str) -> None:
     run = [
         *("uvx", "--refresh", "--isolated", "--python", python),
@@ -60,16 +75,22 @@ def check(command: str, python: str, home: Path, url: str) -> None:
     ]
     env = os.environ | {"GRAFANA_API_KEY_CHECK": TOKEN}
     subprocess.run([*run, "--write-sample-config"], env=env, check=True)
-    (home / "config" / "connections.yaml").write_text(
-        f"- connection_name: check\n  url: {url}\n  description: check\n"
-    )
+    config = home / "config" / "connections.yaml"
+    assert "connection_name:" in config.read_text()
+    json.loads((home / "config" / "connections.schema.json").read_text())
+    config.write_text(f"- connection_name: check\n  url: {url}\n  description: check\n")
 
     REQUESTS.clear()
     server = subprocess.Popen(
-        run, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        run,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
     )
-    # Ends the wait for an answer that never comes.
-    timer = threading.Timer(120, server.kill)
+    # Ends the wait for an answer that never comes: `ask` fails on the closed pipe.
+    timer = threading.Timer(TIMEOUT_S, stop, [server])
     timer.start()
     try:
         client = {"name": "published-package-check", "version": "1"}
@@ -97,11 +118,18 @@ def check(command: str, python: str, home: Path, url: str) -> None:
         )
     finally:
         timer.cancel()
-        server.kill()
+        stop(server)
         server.wait()
     assert not result.get("isError"), result
-    assert "From the service" in json.dumps(result), result
-    assert REQUESTS == [("/api/search", f"Bearer {TOKEN}")], REQUESTS
+    (folder,) = json.loads(result["content"][0]["text"])
+    assert (folder["uid"], folder["title"]) == ("f1", "From the service"), result
+    ((path, params, authorization),) = REQUESTS
+    assert (path, params["type"], params["page"], authorization) == (
+        "/api/search",
+        "dash-folder",
+        "1",
+        f"Bearer {TOKEN}",
+    ), REQUESTS
     version = started["serverInfo"]["version"]
     print(f"{command} {version} on Python {python}: {len(tools)} tools, works")
 
