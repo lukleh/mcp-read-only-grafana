@@ -325,6 +325,9 @@ def grafana_with_loki_history(services: Services) -> Iterator[Grafana]:
         f"{history}_ENABLED=true",
         f"{history}_BACKEND=loki",
         f"{history}_LOKI_REMOTE_URL=http://{services.network}-loki:3100",
+        # Grafana shortens longer ranges from the start, so one that ends too far
+        # ahead would hold nothing but the future.
+        f"{history}_LOKI_MAX_QUERY_LENGTH=1h",
     ) as running:
         yield running
 
@@ -767,7 +770,7 @@ async def test_the_state_history_in_loki_is_filtered(
         # With a range, as the wait must not depend on what is tested below. Only
         # the Loki history answers without a rule, so this also proves it is used.
         deadline = time.monotonic() + 30
-        while len(found := await twins(from_time="now-1h")) < 4:
+        while len(found := await twins(from_time="now-1h", to_time="now")) < 4:
             assert time.monotonic() < deadline, f"no four transitions: {found}"
             await asyncio.sleep(0.5)
         assert found == ["", "", "a", "b"]

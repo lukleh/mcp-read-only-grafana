@@ -149,7 +149,7 @@ async def test_state_history_sends_labels_and_refuses_an_empty_limit(
     """Grafana reads labels from `labels_<name>`, and only with Loki history.
 
     Loki history also needs both ends of the range, even when none was asked for.
-    The end is an hour ahead, in case the clock here is behind Grafana's.
+    The end is a minute ahead, in case the clock here is behind Grafana's.
     """
     monkeypatch.setattr(
         "mcp_read_only_grafana.grafana_connector.current_time_ns",
@@ -169,7 +169,7 @@ async def test_state_history_sends_labels_and_refuses_an_empty_limit(
             await connector.get_alert_state_history(rule_uid="r", limit=limit)
     await connector.client.aclose()
 
-    everything = {"ruleUID": "r", "from": "1", "to": "1700003601"}
+    everything = {"ruleUID": "r", "from": "1", "to": "1700000061"}
     assert sent == [
         everything | {"labels_team": "ops"},
         everything | {"limit": "2000"},

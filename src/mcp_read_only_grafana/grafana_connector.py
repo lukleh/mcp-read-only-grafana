@@ -1229,8 +1229,9 @@ class GrafanaConnector:
             for key, value in labels.items():
                 params[f"labels_{key}"] = value
         # Always a full range: without one, the Loki state history searches 1970.
-        # It ends in the future, so that a slow clock here hides no new entries.
-        params |= to_unix_range(from_time, to_time or "now+1h", current_time_ns(), "s")
+        # It ends a minute ahead, so that a slow clock here hides no new entries.
+        # Not more: Grafana shortens a long range for Loki from the start.
+        params |= to_unix_range(from_time, to_time or "now+1m", current_time_ns(), "s")
         if limit is not None:
             if limit < 1:
                 raise ValueError("limit must be at least 1")
