@@ -11,7 +11,9 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 
 - UIDs and names are encoded before they go into a request path, in both
   commands. A value such as `../../../admin/settings#` could send the request to
-  another Grafana endpoint, including with the write tools.
+  another Grafana endpoint, including with the write tools. A UID or name is
+  now taken literally: a value the caller already percent-encoded, for example
+  `a%20b`, is encoded again and addresses a group literally named `a%20b`.
 
 ### Fixed
 

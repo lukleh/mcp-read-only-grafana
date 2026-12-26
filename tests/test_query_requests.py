@@ -415,23 +415,61 @@ async def test_datasource_uid_cannot_leave_the_proxy_route(tmp_path, tool, uid):
         assert request.url.path.startswith(f"/api/datasources/proxy/uid/{uid}/")
 
 
+async def test_datasource_uid_cannot_leave_the_health_route(tmp_path):
+    grafana = FakeGrafana(tmp_path, {})
+
+    await grafana.call(
+        "get_datasource_health", datasource_uid="../../../admin/settings#"
+    )
+
+    # After the 404 the tool only lists the datasources to explain it.
+    assert [request.url.raw_path for request in grafana.requests] == [
+        b"/api/datasources/uid/..%2F..%2F..%2Fadmin%2Fsettings%23/health",
+        b"/api/datasources",
+    ]
+
+
+@pytest.mark.parametrize(
+    "tool", ["query_prometheus", "query_loki", "get_datasource_health"]
+)
+@pytest.mark.parametrize("uid", ["", ".", ".."])
+async def test_datasource_uid_that_is_not_a_segment_is_refused(tmp_path, tool, uid):
+    """httpx drops "." and resolves "..", so these would address another route."""
+    grafana = FakeGrafana(tmp_path, {})
+    arguments = {} if tool == "get_datasource_health" else {"query": "up"}
+
+    is_error, text = await grafana.call(tool, datasource_uid=uid, **arguments)
+
+    assert is_error
+    assert "is not a valid UID or name" in text
+    assert grafana.requests == []
+
+
 PATH_ARGUMENTS = {
     "dashboard_uid", "datasource_uid", "folder_uid", "alert_uid",
     "namespace", "group_name", "group", "uid", "name",
 }  # fmt: skip
 
 
+# These take such a value but send it in the body, in the query string, or
+# compare it with a listing, so it never reaches a request path.
+VALUE_NOT_IN_PATH = {"create_folder", "list_folder_dashboards", "get_alert_rule_by_uid"}
+
+
 def path_methods():
     connector = grafana_connector.GrafanaConnector
     for name, method in inspect.getmembers(connector, inspect.iscoroutinefunction):
-        if name.startswith("_") or "_segment(" not in inspect.getsource(method):
+        if name.startswith("_"):
+            continue
+        if PATH_ARGUMENTS.isdisjoint(inspect.signature(method).parameters):
             continue
         yield pytest.param(method, id=name)
 
 
 @pytest.mark.parametrize("method", path_methods())
 async def test_no_method_lets_a_value_change_the_endpoint(tmp_path, method):
-    grafana = FakeGrafana(tmp_path, {})
+    # list_alerts looks up the folder only after the ruler API has answered.
+    grafana = FakeGrafana(tmp_path, {RULER: (200, {})})
     connector = grafana.server.connectors["beta"]
     await connector.client.aclose()
     connector.client = httpx.AsyncClient(
@@ -446,12 +484,16 @@ async def test_no_method_lets_a_value_change_the_endpoint(tmp_path, method):
         and (name in PATH_ARGUMENTS or parameter.default is parameter.empty)
     }
 
-    with pytest.raises(GrafanaAPIError, match="404"):
+    try:
         await method(connector, **arguments)
+    except GrafanaAPIError as exc:
+        assert exc.status_code == 404
 
     await connector.client.aclose()
     paths = [request.url.raw_path.split(b"?")[0] for request in grafana.requests]
-    assert any(b"admin%2Fx%3Fy%23" in path for path in paths)
+    assert paths
+    if method.__name__ not in VALUE_NOT_IN_PATH:
+        assert any(b"admin%2Fx%3Fy%23" in path for path in paths)
     assert not any(b"/admin" in path for path in paths)
 
 
