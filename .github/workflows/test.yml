@@ -86,6 +86,7 @@ jobs:
       run: |
         uv build
 
+    # Keep the sample config with its schema and every subcommand covered here.
     - name: Smoke test wheel
       run: |
         tmp_dir="$(mktemp -d)"
