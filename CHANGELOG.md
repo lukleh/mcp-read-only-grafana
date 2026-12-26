@@ -7,6 +7,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
 The supported version is now Grafana 11.6.16. End-to-end tests run every tool of
 both commands against it, and these fixes come from them.
 
