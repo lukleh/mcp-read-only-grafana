@@ -19,14 +19,16 @@ The package has two commands:
 - `mcp-read-only-grafana` reads dashboards, folders, datasources, alerts, annotations, users and
   teams, and runs Prometheus, Loki and other datasource queries. It cannot change Grafana.
 - `mcp-grafana-write` has the same tools plus tools that save dashboards, create folders, and
-  create, change and **delete** alerting resources. Add it only when you need that.
+  create, change and **delete** alerting resources. It is also needed to read contact points,
+  notification policies, mute timings and templates. Add it only when you need one of these.
 
 Tested with Grafana 11.6. Other versions may work.
 
 ## Quick start
 
 You need [uv](https://github.com/astral-sh/uv) and a Grafana service-account token (**Administration
--> Service Accounts**) with only the permissions you need.
+-> Service Accounts**) with only the permissions you need. To read, the Viewer role is enough, except for
+users, teams and the version history of dashboards.
 
 1. Write a sample config to `~/.config/lukleh/mcp-read-only-grafana/connections.yaml`:
 
