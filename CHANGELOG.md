@@ -7,6 +7,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
 ### Security
 
 - UIDs and names are encoded before they go into a request path, in both
