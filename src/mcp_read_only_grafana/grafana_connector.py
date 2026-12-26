@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Iterable, Iterator
 from typing import Any, NoReturn
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -22,6 +22,18 @@ from .explore_guard import (
 from .time_range import current_time_ns, to_loki_time, to_prometheus_time
 
 logger = logging.getLogger(__name__)
+
+
+def _segment(value: str) -> str:
+    """Encode a UID or name so that it stays one segment of a request path.
+
+    httpx resolves ".." and ends the path at "?" or "#", so a raw value could
+    send the request to any other Grafana endpoint.
+    """
+    if value in ("", ".", ".."):
+        raise ValueError(f"{value!r} is not a valid UID or name")
+    return quote(value, safe="")
+
 
 SEARCH_DASHBOARD_FIELDS = {
     "id",
@@ -427,7 +439,7 @@ class GrafanaConnector:
 
     async def get_dashboard(self, dashboard_uid: str) -> dict[str, Any]:
         """Get full dashboard definition by UID"""
-        result = await self._get(f"/dashboards/uid/{dashboard_uid}")
+        result = await self._get(f"/dashboards/uid/{_segment(dashboard_uid)}")
 
         # Extract relevant information
         dashboard = result.get("dashboard", {})
@@ -488,7 +500,7 @@ class GrafanaConnector:
 
         if isinstance(dashboard_uid, str) and dashboard_uid:
             try:
-                existing = await self._get(f"/dashboards/uid/{dashboard_uid}")
+                existing = await self._get(f"/dashboards/uid/{_segment(dashboard_uid)}")
             except GrafanaAPIError as exc:
                 if exc.status_code != 404:
                     raise
@@ -593,7 +605,7 @@ class GrafanaConnector:
 
     async def get_datasource_health(self, datasource_uid: str) -> dict[str, Any]:
         """Check the health of a specific datasource"""
-        return await self._get(f"/datasources/uid/{datasource_uid}/health")
+        return await self._get(f"/datasources/uid/{_segment(datasource_uid)}/health")
 
     async def list_alerts(self, folder_uid: str | None = None) -> list[dict[str, Any]]:
         """List alert rules, optionally filtered by folder"""
@@ -641,7 +653,7 @@ class GrafanaConnector:
         """Match alert namespaces against either folder UID or folder title."""
         namespaces = {folder_uid}
         try:
-            folder = await self._get(f"/folders/{folder_uid}")
+            folder = await self._get(f"/folders/{_segment(folder_uid)}")
         except GrafanaAPIError as exc:
             if exc.status_code != 404:
                 raise
@@ -675,7 +687,7 @@ class GrafanaConnector:
 
     async def get_dashboard_info(self, dashboard_uid: str) -> dict[str, Any]:
         """Get lightweight dashboard metadata without full panel definitions"""
-        result = await self._get(f"/dashboards/uid/{dashboard_uid}")
+        result = await self._get(f"/dashboards/uid/{_segment(dashboard_uid)}")
 
         dashboard = result.get("dashboard", {})
         meta = result.get("meta", {})
@@ -726,7 +738,7 @@ class GrafanaConnector:
         self, dashboard_uid: str, panel_id: int
     ) -> dict[str, Any]:
         """Get full details for a single panel from a dashboard"""
-        result = await self._get(f"/dashboards/uid/{dashboard_uid}")
+        result = await self._get(f"/dashboards/uid/{_segment(dashboard_uid)}")
         dashboard = result.get("dashboard", {})
 
         # Find the specific panel
@@ -793,7 +805,7 @@ class GrafanaConnector:
 
         # Use the proxy endpoint to query through Grafana
         return await self._get(
-            f"/datasources/proxy/uid/{datasource_uid}/api/v1/{path}", **params
+            f"/datasources/proxy/uid/{_segment(datasource_uid)}/api/v1/{path}", **params
         )
 
     async def query_loki(
@@ -819,7 +831,9 @@ class GrafanaConnector:
             params["end"] = to_loki_time(time_to, now_ns)
 
         # Use the proxy endpoint to query through Grafana
-        endpoint = f"/datasources/proxy/uid/{datasource_uid}/loki/api/v1/query_range"
+        endpoint = (
+            f"/datasources/proxy/uid/{_segment(datasource_uid)}/loki/api/v1/query_range"
+        )
 
         result = await self._get(endpoint, **params)
         return result
@@ -1027,7 +1041,7 @@ class GrafanaConnector:
         Returns:
             Dict mapping namespace to list of rule groups
         """
-        return await self._get(f"/ruler/grafana/api/v1/rules/{namespace}")
+        return await self._get(f"/ruler/grafana/api/v1/rules/{_segment(namespace)}")
 
     async def get_ruler_group(self, namespace: str, group_name: str) -> dict[str, Any]:
         """
@@ -1040,7 +1054,9 @@ class GrafanaConnector:
         Returns:
             Rule group configuration with all rules
         """
-        return await self._get(f"/ruler/grafana/api/v1/rules/{namespace}/{group_name}")
+        return await self._get(
+            f"/ruler/grafana/api/v1/rules/{_segment(namespace)}/{_segment(group_name)}"
+        )
 
     # Prometheus-compatible alerting endpoints (for alert state visibility)
     async def get_prometheus_rules(
@@ -1164,7 +1180,7 @@ class GrafanaConnector:
         Returns:
             Alert rule configuration
         """
-        return await self._get(f"/v1/provisioning/alert-rules/{alert_uid}")
+        return await self._get(f"/v1/provisioning/alert-rules/{_segment(alert_uid)}")
 
     async def export_alert_rule(self, alert_uid: str) -> dict[str, Any]:
         """
@@ -1176,7 +1192,9 @@ class GrafanaConnector:
         Returns:
             Alert rule in provisioning YAML format
         """
-        return await self._get(f"/v1/provisioning/alert-rules/{alert_uid}/export")
+        return await self._get(
+            f"/v1/provisioning/alert-rules/{_segment(alert_uid)}/export"
+        )
 
     async def export_all_alert_rules(self) -> dict[str, Any]:
         """
@@ -1199,7 +1217,7 @@ class GrafanaConnector:
             Rule group configuration
         """
         return await self._get(
-            f"/v1/provisioning/folder/{folder_uid}/rule-groups/{group}"
+            f"/v1/provisioning/folder/{_segment(folder_uid)}/rule-groups/{_segment(group)}"
         )
 
     async def export_rule_group(self, folder_uid: str, group: str) -> dict[str, Any]:
@@ -1214,7 +1232,7 @@ class GrafanaConnector:
             Rule group in provisioning YAML format
         """
         return await self._get(
-            f"/v1/provisioning/folder/{folder_uid}/rule-groups/{group}/export"
+            f"/v1/provisioning/folder/{_segment(folder_uid)}/rule-groups/{_segment(group)}/export"
         )
 
     # Alert Rule Write Operations
@@ -1262,7 +1280,7 @@ class GrafanaConnector:
             Updated alert rule
         """
         return await self._put(
-            f"/v1/provisioning/alert-rules/{alert_uid}",
+            f"/v1/provisioning/alert-rules/{_segment(alert_uid)}",
             json_payload=rule,
             disable_provenance=disable_provenance,
         )
@@ -1285,7 +1303,7 @@ class GrafanaConnector:
             Empty dict on success
         """
         return await self._delete(
-            f"/v1/provisioning/alert-rules/{alert_uid}",
+            f"/v1/provisioning/alert-rules/{_segment(alert_uid)}",
             disable_provenance=disable_provenance,
         )
 
@@ -1311,7 +1329,7 @@ class GrafanaConnector:
             Updated rule group
         """
         return await self._put(
-            f"/v1/provisioning/folder/{folder_uid}/rule-groups/{group}",
+            f"/v1/provisioning/folder/{_segment(folder_uid)}/rule-groups/{_segment(group)}",
             json_payload=config,
             disable_provenance=disable_provenance,
         )
@@ -1370,7 +1388,7 @@ class GrafanaConnector:
             Updated contact point
         """
         return await self._put(
-            f"/v1/provisioning/contact-points/{uid}",
+            f"/v1/provisioning/contact-points/{_segment(uid)}",
             json_payload=contact_point,
             disable_provenance=disable_provenance,
         )
@@ -1393,7 +1411,7 @@ class GrafanaConnector:
             Empty dict on success
         """
         return await self._delete(
-            f"/v1/provisioning/contact-points/{uid}",
+            f"/v1/provisioning/contact-points/{_segment(uid)}",
             disable_provenance=disable_provenance,
         )
 
@@ -1471,7 +1489,7 @@ class GrafanaConnector:
         Returns:
             Notification template configuration
         """
-        return await self._get(f"/v1/provisioning/templates/{name}")
+        return await self._get(f"/v1/provisioning/templates/{_segment(name)}")
 
     # Notification Template Write Operations
     async def set_notification_template(
@@ -1494,7 +1512,7 @@ class GrafanaConnector:
             Created/updated template
         """
         return await self._put(
-            f"/v1/provisioning/templates/{name}",
+            f"/v1/provisioning/templates/{_segment(name)}",
             json_payload=template,
             disable_provenance=disable_provenance,
         )
@@ -1517,7 +1535,7 @@ class GrafanaConnector:
             Empty dict on success
         """
         return await self._delete(
-            f"/v1/provisioning/templates/{name}",
+            f"/v1/provisioning/templates/{_segment(name)}",
             disable_provenance=disable_provenance,
         )
 
@@ -1541,7 +1559,7 @@ class GrafanaConnector:
         Returns:
             Mute timing configuration
         """
-        return await self._get(f"/v1/provisioning/mute-timings/{name}")
+        return await self._get(f"/v1/provisioning/mute-timings/{_segment(name)}")
 
     # Mute Timing Write Operations
     async def create_mute_timing(
@@ -1587,7 +1605,7 @@ class GrafanaConnector:
             Updated mute timing
         """
         return await self._put(
-            f"/v1/provisioning/mute-timings/{name}",
+            f"/v1/provisioning/mute-timings/{_segment(name)}",
             json_payload=mute_timing,
             disable_provenance=disable_provenance,
         )
@@ -1610,7 +1628,7 @@ class GrafanaConnector:
             Empty dict on success
         """
         return await self._delete(
-            f"/v1/provisioning/mute-timings/{name}",
+            f"/v1/provisioning/mute-timings/{_segment(name)}",
             disable_provenance=disable_provenance,
         )
 
@@ -1681,7 +1699,9 @@ class GrafanaConnector:
 
     async def get_dashboard_versions(self, dashboard_uid: str) -> list[dict[str, Any]]:
         """Get version history of a dashboard"""
-        versions = await self._get(f"/dashboards/uid/{dashboard_uid}/versions")
+        versions = await self._get(
+            f"/dashboards/uid/{_segment(dashboard_uid)}/versions"
+        )
 
         formatted_versions = []
         for version in versions:

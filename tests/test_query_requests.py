@@ -4,7 +4,9 @@ They call the tools through the MCP server, so they check what a client sees and
 exactly what Grafana is sent.
 """
 
+import inspect
 import json
+import re
 from typing import Any
 
 import httpx
@@ -12,6 +14,7 @@ import pytest
 from mcp.client import Client
 
 from mcp_read_only_grafana import grafana_connector
+from mcp_read_only_grafana.exceptions import GrafanaAPIError
 from mcp_read_only_grafana.runtime_paths import RuntimePaths
 from mcp_read_only_grafana.server import ReadOnlyGrafanaServer
 
@@ -374,3 +377,88 @@ async def test_explore_works_without_permission_to_list_datasources(tmp_path):
     )
     assert is_error
     assert len(grafana.posted()) == 1
+
+
+@pytest.mark.parametrize(
+    ("option", "argument"),
+    [
+        ({"From": "now-1y"}, {"range_from": "now-1h"}),
+        ({"TO": "now-1y"}, {"range_to": "now"}),
+        ({"MaxDataPoints": 1}, {"max_data_points": 10}),
+        ({"IntervalMS": 1}, {"interval_ms": 1000}),
+    ],
+)
+async def test_explore_options_cannot_replace_other_fields(tmp_path, option, argument):
+    grafana = FakeGrafana(tmp_path, explore_routes())
+
+    is_error, _ = await grafana.call(
+        "explore_query",
+        queries=[{"datasource": {"uid": "prom"}}],
+        additional_options=option,
+        **argument,
+    )
+
+    assert is_error
+    assert grafana.posted() == []
+
+
+@pytest.mark.parametrize("tool", ["query_prometheus", "query_loki"])
+@pytest.mark.parametrize("uid", ["../../../admin/settings#", "influx/query?q=x#", ".."])
+async def test_datasource_uid_cannot_leave_the_proxy_route(tmp_path, tool, uid):
+    grafana = FakeGrafana(tmp_path, {})
+
+    await grafana.call(tool, datasource_uid=uid, query="up")
+
+    for request in grafana.requests:
+        prefix, sent, *_ = request.url.raw_path.partition(b"/proxy/uid/")
+        assert prefix == b"/api/datasources" and sent
+        assert request.url.path.startswith(f"/api/datasources/proxy/uid/{uid}/")
+
+
+PATH_ARGUMENTS = {
+    "dashboard_uid", "datasource_uid", "folder_uid", "alert_uid",
+    "namespace", "group_name", "group", "uid", "name",
+}  # fmt: skip
+
+
+def path_methods():
+    connector = grafana_connector.GrafanaConnector
+    for name, method in inspect.getmembers(connector, inspect.iscoroutinefunction):
+        if name.startswith("_") or "_segment(" not in inspect.getsource(method):
+            continue
+        yield pytest.param(method, id=name)
+
+
+@pytest.mark.parametrize("method", path_methods())
+async def test_no_method_lets_a_value_change_the_endpoint(tmp_path, method):
+    grafana = FakeGrafana(tmp_path, {})
+    connector = grafana.server.connectors["beta"]
+    await connector.client.aclose()
+    connector.client = httpx.AsyncClient(
+        base_url="https://grafana.example.com",
+        transport=httpx.MockTransport(grafana._handle),
+    )
+    value = "../../../../../admin/x?y#"
+    arguments = {
+        name: value if name in PATH_ARGUMENTS else {"uid": value}
+        for name, parameter in inspect.signature(method).parameters.items()
+        if name != "self"
+        and (name in PATH_ARGUMENTS or parameter.default is parameter.empty)
+    }
+
+    with pytest.raises(GrafanaAPIError, match="404"):
+        await method(connector, **arguments)
+
+    await connector.client.aclose()
+    paths = [request.url.raw_path.split(b"?")[0] for request in grafana.requests]
+    assert any(b"admin%2Fx%3Fy%23" in path for path in paths)
+    assert not any(b"/admin" in path for path in paths)
+
+
+def test_every_path_value_is_encoded():
+    source = inspect.getsource(grafana_connector)
+    endpoints = re.findall(r'f"(/(?!api\{)[^"]*\{[^"]*)"', source)
+    assert endpoints
+    for endpoint in endpoints:
+        for value in re.findall(r"\{([^}]*)\}", endpoint):
+            assert value.startswith("_segment(") or value == "path", endpoint

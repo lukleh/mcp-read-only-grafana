@@ -7,6 +7,12 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- UIDs and names are encoded before they go into a request path, in both
+  commands. A value such as `../../../admin/settings#` could send the request to
+  another Grafana endpoint, including with the write tools.
+
 ### Fixed
 
 - `query_prometheus` range queries work. They sent `from`/`to` instead of
