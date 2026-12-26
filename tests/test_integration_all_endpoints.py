@@ -26,6 +26,7 @@ import os
 import pytest
 
 from mcp_read_only_grafana.config import ConfigParser
+from mcp_read_only_grafana.explore_guard import READ_ONLY_DATASOURCE_TYPES
 from mcp_read_only_grafana.grafana_connector import GrafanaConnector
 
 TEST_CONNECTION_NAME = os.getenv("GRAFANA_TEST_CONNECTION_NAME", "grafana")
@@ -341,7 +342,7 @@ class TestQueries:
 
         # Simple query for up metric
         result = await grafana_connector.query_prometheus(
-            datasource_uid, "up", time_from="now-5m", time_to="now"
+            datasource_uid, "up", time_from="now-5m", time_to="now", step="15s"
         )
 
         assert result is not None, "Expected query result"
@@ -381,12 +382,16 @@ class TestQueries:
         """Test explore query endpoint."""
         # Get datasources first
         datasources = await grafana_connector.list_datasources()
-        if not datasources:
-            pytest.skip("No datasources available")
-
-        datasource_uid = datasources[0].get("uid")
+        datasource_uid = next(
+            (
+                ds["uid"]
+                for ds in datasources
+                if ds.get("uid") and ds.get("type") in READ_ONLY_DATASOURCE_TYPES
+            ),
+            None,
+        )
         if not datasource_uid:
-            pytest.skip("Datasource missing UID")
+            pytest.skip("No datasource that explore_query allows by default")
 
         # Simple explore query
         queries = [{"refId": "A", "datasource": {"uid": datasource_uid}}]

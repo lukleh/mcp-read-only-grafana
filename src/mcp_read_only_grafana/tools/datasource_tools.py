@@ -125,13 +125,16 @@ def register_datasource_tools(
         """
         Execute a PromQL query against a Prometheus datasource.
 
+        Give time_from and step together for a range query. Omit both for an
+        instant query.
+
         Args:
             connection_name: Name of the Grafana connection
             datasource_uid: UID of the Prometheus datasource
             query: PromQL query to execute
-            time_from: Start time (e.g., 'now-1h' or timestamp)
-            time_to: End time (e.g., 'now' or timestamp)
-            step: Query resolution step (e.g., '15s')
+            time_from: Range start: relative ('now-1h'), RFC3339 or Unix seconds
+            time_to: Range end, or the instant query's evaluation time (default now)
+            step: Range query resolution step (e.g., '15s')
 
         Returns:
             JSON string with query results.
@@ -159,8 +162,8 @@ def register_datasource_tools(
             connection_name: Name of the Grafana connection
             datasource_uid: UID of the Loki datasource
             query: LogQL query to execute
-            time_from: Start time in nanoseconds or relative time
-            time_to: End time in nanoseconds or relative time
+            time_from: Start time: relative ('now-1h'), RFC3339 or Unix nanoseconds
+            time_to: End time in the same formats
             limit: Maximum number of log lines to return
 
         Returns:
@@ -186,9 +189,12 @@ def register_datasource_tools(
         """
         Execute a Grafana Explore query via the /api/ds/query endpoint.
 
+        Datasource types whose queries can change data, such as SQL databases,
+        are refused unless the connection's configuration allows them.
+
         Args:
             connection_name: Name of the Grafana connection
-            queries: List of Explore query definitions to execute
+            queries: List of Explore query definitions, each with a datasource uid
             range_from: Optional relative or absolute start time (e.g., 'now-6h')
             range_to: Optional end time (e.g., 'now')
             max_data_points: Optional maximum number of datapoints to request

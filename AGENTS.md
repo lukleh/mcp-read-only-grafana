@@ -91,6 +91,12 @@ Integration test connection selection:
   `_is_alerting_provisioning_endpoint()`) so API-created rules do not become UI-locked
 - All API methods return formatted dictionaries/lists, not raw responses
 
+**src/mcp_read_only_grafana/explore_guard.py** - Datasource types `explore_query` may reach
+- The type is looked up in Grafana, never taken from the query. Add a type to
+  `READ_ONLY_DATASOURCE_TYPES` only if its query language cannot write
+
+**src/mcp_read_only_grafana/time_range.py** - Relative time conversion for Prometheus and Loki
+
 **src/mcp_read_only_grafana/exceptions.py** - Custom exception hierarchy
 - `GrafanaError` (base), `ConnectionNotFoundError`, `AuthenticationError`
 - `PermissionDeniedError`, `GrafanaAPIError`, `GrafanaTimeoutError`

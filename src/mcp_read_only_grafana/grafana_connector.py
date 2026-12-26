@@ -1,7 +1,7 @@
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any, NoReturn
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -13,8 +13,27 @@ from .exceptions import (
     GrafanaTimeoutError,
     PermissionDeniedError,
 )
+from .explore_guard import (
+    BUILTIN_DATASOURCE_UIDS,
+    READ_ONLY_DATASOURCE_TYPES,
+    datasource_references,
+    reject_ambiguous_keys,
+)
+from .time_range import current_time_ns, to_loki_time, to_prometheus_time
 
 logger = logging.getLogger(__name__)
+
+
+def _segment(value: str) -> str:
+    """Encode a UID or name so that it stays one segment of a request path.
+
+    httpx resolves ".." and ends the path at "?" or "#", so a raw value could
+    send the request to any other Grafana endpoint.
+    """
+    if value in ("", ".", ".."):
+        raise ValueError(f"{value!r} is not a valid UID or name")
+    return quote(value, safe="")
+
 
 SEARCH_DASHBOARD_FIELDS = {
     "id",
@@ -56,6 +75,13 @@ TEAM_FIELDS = {
     "email",
     "memberCount",
 }
+
+
+def _iter_panels(dashboard: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Yield every panel, including those stored inside collapsed rows."""
+    for panel in dashboard.get("panels") or []:
+        yield panel
+        yield from panel.get("panels") or []
 
 
 class GrafanaConnector:
@@ -413,7 +439,7 @@ class GrafanaConnector:
 
     async def get_dashboard(self, dashboard_uid: str) -> dict[str, Any]:
         """Get full dashboard definition by UID"""
-        result = await self._get(f"/dashboards/uid/{dashboard_uid}")
+        result = await self._get(f"/dashboards/uid/{_segment(dashboard_uid)}")
 
         # Extract relevant information
         dashboard = result.get("dashboard", {})
@@ -474,7 +500,7 @@ class GrafanaConnector:
 
         if isinstance(dashboard_uid, str) and dashboard_uid:
             try:
-                existing = await self._get(f"/dashboards/uid/{dashboard_uid}")
+                existing = await self._get(f"/dashboards/uid/{_segment(dashboard_uid)}")
             except GrafanaAPIError as exc:
                 if exc.status_code != 404:
                     raise
@@ -579,15 +605,17 @@ class GrafanaConnector:
 
     async def get_datasource_health(self, datasource_uid: str) -> dict[str, Any]:
         """Check the health of a specific datasource"""
-        return await self._get(f"/datasources/uid/{datasource_uid}/health")
+        return await self._get(f"/datasources/uid/{_segment(datasource_uid)}/health")
 
     async def list_alerts(self, folder_uid: str | None = None) -> list[dict[str, Any]]:
         """List alert rules, optionally filtered by folder"""
         # Get alert rules from the new unified alerting API
         try:
             rules = await self._get("/ruler/grafana/api/v1/rules")
-        except Exception:
-            # Fallback to legacy alerts if unified alerting is not available
+        except GrafanaAPIError as exc:
+            if exc.status_code != 404:
+                raise
+            # 404 means unified alerting is not available; try legacy alerts
             return await self._list_legacy_alerts()
 
         # Flatten the nested structure and filter by folder if specified
@@ -625,7 +653,7 @@ class GrafanaConnector:
         """Match alert namespaces against either folder UID or folder title."""
         namespaces = {folder_uid}
         try:
-            folder = await self._get(f"/folders/{folder_uid}")
+            folder = await self._get(f"/folders/{_segment(folder_uid)}")
         except GrafanaAPIError as exc:
             if exc.status_code != 404:
                 raise
@@ -638,38 +666,35 @@ class GrafanaConnector:
 
     async def _list_legacy_alerts(self) -> list[dict[str, Any]]:
         """List legacy alert rules (for older Grafana versions)"""
-        try:
-            alerts = await self._get("/alerts")
-            formatted_alerts = []
-            for alert in alerts:
-                formatted = {
-                    "id": alert.get("id"),
-                    "dashboard_id": alert.get("dashboardId"),
-                    "panel_id": alert.get("panelId"),
-                    "name": alert.get("name"),
-                    "state": alert.get("state"),
-                    "new_state_date": alert.get("newStateDate"),
-                    "eval_data": alert.get("evalData"),
-                    "dashboard_uid": alert.get("dashboardUid"),
-                    "dashboard_slug": alert.get("dashboardSlug"),
-                    "dashboard_title": alert.get("dashboardTitle"),
-                    "panel_title": alert.get("panelTitle"),
-                }
-                formatted_alerts.append(formatted)
-            return formatted_alerts
-        except Exception:
-            return []
+        alerts = await self._get("/alerts")
+        formatted_alerts = []
+        for alert in alerts:
+            formatted = {
+                "id": alert.get("id"),
+                "dashboard_id": alert.get("dashboardId"),
+                "panel_id": alert.get("panelId"),
+                "name": alert.get("name"),
+                "state": alert.get("state"),
+                "new_state_date": alert.get("newStateDate"),
+                "eval_data": alert.get("evalData"),
+                "dashboard_uid": alert.get("dashboardUid"),
+                "dashboard_slug": alert.get("dashboardSlug"),
+                "dashboard_title": alert.get("dashboardTitle"),
+                "panel_title": alert.get("panelTitle"),
+            }
+            formatted_alerts.append(formatted)
+        return formatted_alerts
 
     async def get_dashboard_info(self, dashboard_uid: str) -> dict[str, Any]:
         """Get lightweight dashboard metadata without full panel definitions"""
-        result = await self._get(f"/dashboards/uid/{dashboard_uid}")
+        result = await self._get(f"/dashboards/uid/{_segment(dashboard_uid)}")
 
         dashboard = result.get("dashboard", {})
         meta = result.get("meta", {})
 
         # Get minimal panel info (no queries, no full config)
         panels_minimal = []
-        for panel in dashboard.get("panels", []):
+        for panel in _iter_panels(dashboard):
             panels_minimal.append(
                 {
                     "id": panel.get("id"),
@@ -713,11 +738,11 @@ class GrafanaConnector:
         self, dashboard_uid: str, panel_id: int
     ) -> dict[str, Any]:
         """Get full details for a single panel from a dashboard"""
-        result = await self._get(f"/dashboards/uid/{dashboard_uid}")
+        result = await self._get(f"/dashboards/uid/{_segment(dashboard_uid)}")
         dashboard = result.get("dashboard", {})
 
         # Find the specific panel
-        for panel in dashboard.get("panels", []):
+        for panel in _iter_panels(dashboard):
             if panel.get("id") == panel_id:
                 return panel
 
@@ -732,7 +757,7 @@ class GrafanaConnector:
         dashboard = await self.get_dashboard(dashboard_uid)
         panels = []
 
-        for panel in dashboard.get("panels", []):
+        for panel in _iter_panels(dashboard):
             simplified = {
                 "id": panel.get("id"),
                 "title": panel.get("title"),
@@ -754,29 +779,34 @@ class GrafanaConnector:
         time_to: str | None = None,
         step: str | None = None,
     ) -> dict[str, Any]:
-        """Execute a PromQL query against a Prometheus datasource"""
-        # Build query parameters
-        params = {
-            "query": query,
-        }
+        """Execute a PromQL query against a Prometheus datasource.
 
-        # Add time range if specified
-        if time_from:
-            params["from"] = time_from
-        if time_to:
-            params["to"] = time_to
-        if step:
+        With time_from and step this is a range query ending at time_to (default
+        now). Without them it is an instant query evaluated at time_to.
+        """
+        if bool(time_from) != bool(step):
+            raise ValueError(
+                "A Prometheus range query needs both time_from and step "
+                "(e.g. time_from='now-1h', step='1m'). For an instant query, "
+                "omit both and use time_to for the evaluation time."
+            )
+
+        now_ns = current_time_ns()
+        params = {"query": query}
+        if time_from and step:
+            path = "query_range"
+            params["start"] = to_prometheus_time(time_from, now_ns)
+            params["end"] = to_prometheus_time(time_to or "now", now_ns)
             params["step"] = step
+        else:
+            path = "query"
+            if time_to:
+                params["time"] = to_prometheus_time(time_to, now_ns)
 
         # Use the proxy endpoint to query through Grafana
-        endpoint = (
-            f"/datasources/proxy/uid/{datasource_uid}/api/v1/query_range"
-            if step
-            else f"/datasources/proxy/uid/{datasource_uid}/api/v1/query"
+        return await self._get(
+            f"/datasources/proxy/uid/{_segment(datasource_uid)}/api/v1/{path}", **params
         )
-
-        result = await self._get(endpoint, **params)
-        return result
 
     async def query_loki(
         self,
@@ -794,13 +824,16 @@ class GrafanaConnector:
         }
 
         # Add time range if specified (Loki uses nanoseconds)
+        now_ns = current_time_ns()
         if time_from:
-            params["start"] = time_from
+            params["start"] = to_loki_time(time_from, now_ns)
         if time_to:
-            params["end"] = time_to
+            params["end"] = to_loki_time(time_to, now_ns)
 
         # Use the proxy endpoint to query through Grafana
-        endpoint = f"/datasources/proxy/uid/{datasource_uid}/loki/api/v1/query_range"
+        endpoint = (
+            f"/datasources/proxy/uid/{_segment(datasource_uid)}/loki/api/v1/query_range"
+        )
 
         result = await self._get(endpoint, **params)
         return result
@@ -832,6 +865,11 @@ class GrafanaConnector:
             payload["intervalMs"] = interval_ms
 
         if additional_options:
+            reject_ambiguous_keys(
+                additional_options,
+                ("queries", "from", "to", "maxDataPoints", "intervalMs"),
+                "additional_options",
+            )
             # Avoid letting callers accidentally overwrite core keys
             for key, value in additional_options.items():
                 if key in payload:
@@ -840,7 +878,52 @@ class GrafanaConnector:
                     )
                 payload[key] = value
 
+        await self._check_explore_datasources(queries)
         return await self._post("/ds/query", json_payload=payload)
+
+    async def _check_explore_datasources(self, queries: list[dict[str, Any]]) -> None:
+        """Refuse queries to datasources whose query language can write.
+
+        The type comes from Grafana, not from the query, because Grafana ignores
+        the type a caller puts in the query.
+        """
+        references = set().union(*map(datasource_references, queries))
+        references -= BUILTIN_DATASOURCE_UIDS
+        if not references:
+            return
+
+        types: dict[str | int, str] = {}
+        for datasource in await self._get_queryable_datasources():
+            datasource_type = datasource.get("type") or "unknown"
+            for key in ("uid", "id"):
+                if datasource.get(key):
+                    types[datasource[key]] = datasource_type
+
+        allowed = READ_ONLY_DATASOURCE_TYPES.union(
+            self.connection.explore_extra_datasource_types
+        )
+        for reference in references:
+            if reference not in types:
+                raise GrafanaError(
+                    f"Datasource '{reference}' not found in "
+                    f"{self.connection.connection_name}. Use a UID from "
+                    "list_datasources."
+                )
+            if types[reference] not in allowed:
+                raise GrafanaError(
+                    f"explore_query does not allow datasource '{reference}' of "
+                    f"type '{types[reference]}', because its queries could change "
+                    "data. If its database user is read-only, the user can add the "
+                    "type to explore_extra_datasource_types in connections.yaml."
+                )
+
+    async def _get_queryable_datasources(self) -> list[dict[str, Any]]:
+        """List datasources, also for users who may query but not list them."""
+        try:
+            return await self._get("/datasources")
+        except PermissionDeniedError:
+            settings = await self._get("/frontend/settings")
+            return list((settings.get("datasources") or {}).values())
 
     async def get_current_org(self) -> dict[str, Any]:
         """Get current organization information"""
@@ -958,7 +1041,7 @@ class GrafanaConnector:
         Returns:
             Dict mapping namespace to list of rule groups
         """
-        return await self._get(f"/ruler/grafana/api/v1/rules/{namespace}")
+        return await self._get(f"/ruler/grafana/api/v1/rules/{_segment(namespace)}")
 
     async def get_ruler_group(self, namespace: str, group_name: str) -> dict[str, Any]:
         """
@@ -971,7 +1054,9 @@ class GrafanaConnector:
         Returns:
             Rule group configuration with all rules
         """
-        return await self._get(f"/ruler/grafana/api/v1/rules/{namespace}/{group_name}")
+        return await self._get(
+            f"/ruler/grafana/api/v1/rules/{_segment(namespace)}/{_segment(group_name)}"
+        )
 
     # Prometheus-compatible alerting endpoints (for alert state visibility)
     async def get_prometheus_rules(
@@ -1095,7 +1180,7 @@ class GrafanaConnector:
         Returns:
             Alert rule configuration
         """
-        return await self._get(f"/v1/provisioning/alert-rules/{alert_uid}")
+        return await self._get(f"/v1/provisioning/alert-rules/{_segment(alert_uid)}")
 
     async def export_alert_rule(self, alert_uid: str) -> dict[str, Any]:
         """
@@ -1107,7 +1192,9 @@ class GrafanaConnector:
         Returns:
             Alert rule in provisioning YAML format
         """
-        return await self._get(f"/v1/provisioning/alert-rules/{alert_uid}/export")
+        return await self._get(
+            f"/v1/provisioning/alert-rules/{_segment(alert_uid)}/export"
+        )
 
     async def export_all_alert_rules(self) -> dict[str, Any]:
         """
@@ -1130,7 +1217,7 @@ class GrafanaConnector:
             Rule group configuration
         """
         return await self._get(
-            f"/v1/provisioning/folder/{folder_uid}/rule-groups/{group}"
+            f"/v1/provisioning/folder/{_segment(folder_uid)}/rule-groups/{_segment(group)}"
         )
 
     async def export_rule_group(self, folder_uid: str, group: str) -> dict[str, Any]:
@@ -1145,7 +1232,7 @@ class GrafanaConnector:
             Rule group in provisioning YAML format
         """
         return await self._get(
-            f"/v1/provisioning/folder/{folder_uid}/rule-groups/{group}/export"
+            f"/v1/provisioning/folder/{_segment(folder_uid)}/rule-groups/{_segment(group)}/export"
         )
 
     # Alert Rule Write Operations
@@ -1193,7 +1280,7 @@ class GrafanaConnector:
             Updated alert rule
         """
         return await self._put(
-            f"/v1/provisioning/alert-rules/{alert_uid}",
+            f"/v1/provisioning/alert-rules/{_segment(alert_uid)}",
             json_payload=rule,
             disable_provenance=disable_provenance,
         )
@@ -1216,7 +1303,7 @@ class GrafanaConnector:
             Empty dict on success
         """
         return await self._delete(
-            f"/v1/provisioning/alert-rules/{alert_uid}",
+            f"/v1/provisioning/alert-rules/{_segment(alert_uid)}",
             disable_provenance=disable_provenance,
         )
 
@@ -1242,7 +1329,7 @@ class GrafanaConnector:
             Updated rule group
         """
         return await self._put(
-            f"/v1/provisioning/folder/{folder_uid}/rule-groups/{group}",
+            f"/v1/provisioning/folder/{_segment(folder_uid)}/rule-groups/{_segment(group)}",
             json_payload=config,
             disable_provenance=disable_provenance,
         )
@@ -1301,7 +1388,7 @@ class GrafanaConnector:
             Updated contact point
         """
         return await self._put(
-            f"/v1/provisioning/contact-points/{uid}",
+            f"/v1/provisioning/contact-points/{_segment(uid)}",
             json_payload=contact_point,
             disable_provenance=disable_provenance,
         )
@@ -1324,7 +1411,7 @@ class GrafanaConnector:
             Empty dict on success
         """
         return await self._delete(
-            f"/v1/provisioning/contact-points/{uid}",
+            f"/v1/provisioning/contact-points/{_segment(uid)}",
             disable_provenance=disable_provenance,
         )
 
@@ -1402,7 +1489,7 @@ class GrafanaConnector:
         Returns:
             Notification template configuration
         """
-        return await self._get(f"/v1/provisioning/templates/{name}")
+        return await self._get(f"/v1/provisioning/templates/{_segment(name)}")
 
     # Notification Template Write Operations
     async def set_notification_template(
@@ -1425,7 +1512,7 @@ class GrafanaConnector:
             Created/updated template
         """
         return await self._put(
-            f"/v1/provisioning/templates/{name}",
+            f"/v1/provisioning/templates/{_segment(name)}",
             json_payload=template,
             disable_provenance=disable_provenance,
         )
@@ -1448,7 +1535,7 @@ class GrafanaConnector:
             Empty dict on success
         """
         return await self._delete(
-            f"/v1/provisioning/templates/{name}",
+            f"/v1/provisioning/templates/{_segment(name)}",
             disable_provenance=disable_provenance,
         )
 
@@ -1472,7 +1559,7 @@ class GrafanaConnector:
         Returns:
             Mute timing configuration
         """
-        return await self._get(f"/v1/provisioning/mute-timings/{name}")
+        return await self._get(f"/v1/provisioning/mute-timings/{_segment(name)}")
 
     # Mute Timing Write Operations
     async def create_mute_timing(
@@ -1518,7 +1605,7 @@ class GrafanaConnector:
             Updated mute timing
         """
         return await self._put(
-            f"/v1/provisioning/mute-timings/{name}",
+            f"/v1/provisioning/mute-timings/{_segment(name)}",
             json_payload=mute_timing,
             disable_provenance=disable_provenance,
         )
@@ -1541,7 +1628,7 @@ class GrafanaConnector:
             Empty dict on success
         """
         return await self._delete(
-            f"/v1/provisioning/mute-timings/{name}",
+            f"/v1/provisioning/mute-timings/{_segment(name)}",
             disable_provenance=disable_provenance,
         )
 
@@ -1612,7 +1699,9 @@ class GrafanaConnector:
 
     async def get_dashboard_versions(self, dashboard_uid: str) -> list[dict[str, Any]]:
         """Get version history of a dashboard"""
-        versions = await self._get(f"/dashboards/uid/{dashboard_uid}/versions")
+        versions = await self._get(
+            f"/dashboards/uid/{_segment(dashboard_uid)}/versions"
+        )
 
         formatted_versions = []
         for version in versions:

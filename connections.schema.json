@@ -48,6 +48,13 @@
         "type": "string",
         "description": "Preferred Grafana API key or service-account token stored directly in the YAML config.",
         "examples": ["glsa_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]
+      },
+      "explore_extra_datasource_types": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 },
+        "default": [],
+        "description": "Extra datasource types explore_query may reach. Types whose queries can change data, such as SQL databases, are refused by default. Add one only if every datasource of that type uses a read-only database user.",
+        "examples": [["grafana-postgresql-datasource"]]
       }
     }
   },

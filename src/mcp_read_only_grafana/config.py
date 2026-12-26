@@ -81,6 +81,10 @@ class GrafanaConnection(BaseModel):
         None,
         description="Preferred Grafana API key (Bearer token)",
     )
+    explore_extra_datasource_types: list[str] = Field(
+        default_factory=list,
+        description="Extra datasource types explore_query may reach",
+    )
 
     _state_path: Path | None = PrivateAttr(default=None)
     _configured_session_token: str | None = PrivateAttr(default=None)
