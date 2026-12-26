@@ -258,6 +258,10 @@ def explore_routes(**overrides: tuple[int, Any]) -> dict[str, tuple[int, Any]]:
         {"datasource": {"uid": "__expr__", "type": "__expr__"}, "type": "math"},
         {"datasource": "-100", "type": "reduce"},
         {"datasource": {"uid": "grafana"}},
+        {"datasource": {"uid": "prom"}, "datasourceId": 1},
+        {"datasource": {"uid": "prom"}, "datasourceId": None},
+        {"datasource": {"uid": "grafana"}, "datasourceId": -1},
+        {"datasource": {"uid": "-100"}, "datasourceId": -100, "type": "math"},
     ],
 )
 async def test_explore_allows_read_only_datasources(tmp_path, query):
@@ -280,6 +284,12 @@ async def test_explore_allows_read_only_datasources(tmp_path, query):
         [{"datasource": "pg"}],
         [{"datasourceId": 2}],
         [{"datasource": {"uid": "pg"}, "datasourceId": 1}],
+        # Grafana before 9.4 follows datasourceId even next to a UID.
+        [{"datasource": {"uid": "prom"}, "datasourceId": 2}],
+        [{"datasource": "prom", "datasourceId": 2}],
+        [{"datasource": {"uid": "grafana"}, "datasourceId": 2}],
+        [{"datasource": {"uid": "-100"}, "datasourceId": 2, "type": "math"}],
+        [{"datasource": {"uid": "prom"}, "datasourceId": "2"}],
         [{"datasource": {"uid": "odd"}}],
         [{"datasource": {"uid": "missing"}}],
         [{"datasource": {"type": "prometheus"}}],

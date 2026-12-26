@@ -25,7 +25,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
   `time_from` used to ignore it and run an instant query.
 - `explore_query` refuses datasource types whose queries can change data, such
   as SQL databases, and server-side SQL expressions, in both commands. Each
-  query must name its datasource by UID or numeric ID.
+  query must name its datasource by UID or numeric ID; if it carries both, both
+  must be allowed, because Grafana before 9.4 follows the ID.
 
 ### Added
 

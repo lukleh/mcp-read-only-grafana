@@ -16,7 +16,7 @@ from .exceptions import (
 from .explore_guard import (
     BUILTIN_DATASOURCE_UIDS,
     READ_ONLY_DATASOURCE_TYPES,
-    datasource_reference,
+    datasource_references,
     reject_ambiguous_keys,
 )
 from .time_range import current_time_ns, to_loki_time, to_prometheus_time
@@ -873,7 +873,7 @@ class GrafanaConnector:
         The type comes from Grafana, not from the query, because Grafana ignores
         the type a caller puts in the query.
         """
-        references = {datasource_reference(query) for query in queries}
+        references = set().union(*map(datasource_references, queries))
         references -= BUILTIN_DATASOURCE_UIDS
         if not references:
             return

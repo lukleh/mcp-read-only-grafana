@@ -70,8 +70,12 @@ def _check_expression(query: Mapping[str, Any]) -> None:
         )
 
 
-def datasource_reference(query: Any) -> str | int:
-    """Return the UID, or legacy numeric ID, naming the query's datasource."""
+def datasource_references(query: Any) -> set[str | int]:
+    """Return every datasource the query names, by UID and legacy numeric ID.
+
+    Grafana before 9.4 prefers datasourceId over the UID, so a query that carries
+    both must be allowed to reach both.
+    """
     if not isinstance(query, dict):
         raise ValueError("each query must be an object")
     reject_ambiguous_keys(query, ("datasource", "datasourceId"), "query")
@@ -80,14 +84,22 @@ def datasource_reference(query: Any) -> str | int:
     if isinstance(datasource, dict):
         reject_ambiguous_keys(datasource, ("uid", "type"), "query datasource")
         datasource = datasource.get("uid")
-    # Same order as Grafana: the UID wins and datasourceId is the fallback.
+    datasource_id = query.get("datasourceId")
+    if datasource_id is not None and type(datasource_id) is not int:
+        raise ValueError("datasourceId must be a whole number")
+
+    references: set[str | int] = set()
     if isinstance(datasource, str) and datasource:
         if datasource in EXPRESSION_UIDS:
             _check_expression(query)
-        return datasource
-    datasource_id = query.get("datasourceId")
-    if datasource in (None, "") and type(datasource_id) is int and datasource_id > 0:
-        return datasource_id
+        references.add(datasource)
+    elif datasource not in (None, ""):
+        raise ValueError("a query's datasource UID must be a string")
+    # Grafana's own payloads use IDs below 1 for expressions and built-ins.
+    if datasource_id is not None and datasource_id > 0:
+        references.add(datasource_id)
+    if references:
+        return references
     raise ValueError(
         "each query must name its datasource, e.g. "
         '{"refId": "A", "datasource": {"uid": "<datasource uid>"}, ...}'
