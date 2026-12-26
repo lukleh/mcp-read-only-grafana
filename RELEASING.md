@@ -4,6 +4,7 @@ Pushing a `vX.Y.Z` tag publishes to PyPI through `.github/workflows/publish.yml`
 workflow (trusted publisher), so there is no token to store.
 
 1. In `CHANGELOG.md`, move the `## [Unreleased]` items to a new `## [X.Y.Z] - YYYY-MM-DD` section.
+   If write tools changed, say which command each item affects.
 2. Set `[project].version` in `pyproject.toml`, then run `uv sync --extra dev` to update `uv.lock`.
    Commit both.
 3. Run the checks:
@@ -15,7 +16,7 @@ workflow (trusted publisher), so there is no token to store.
    uv run mcp-read-only-grafana test-connection  # optional, needs working connections
    ```
 
-4. Commit on `main`, then tag and push. The workflow fails if the tag and `pyproject.toml` differ.
+4. Commit on `main`, then tag and push.
 
    ```bash
    git tag vX.Y.Z
@@ -24,6 +25,3 @@ workflow (trusted publisher), so there is no token to store.
    ```
 
 5. Approve the `pypi` deployment in GitHub Actions. The last job waits for it.
-
-`.github/workflows/published-package.yml` checks the published package every week with the newest
-dependencies it allows.

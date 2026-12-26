@@ -9,7 +9,7 @@ An MCP (Model Context Protocol) server for one or more Grafana instances. The pa
 - `mcp-grafana-write` has the same tools plus tools that save dashboards, create folders, and create, change and
   **delete** alerting resources. Add it only when you need that.
 
-Tested with Grafana 11.6.16. Other versions may work.
+Tested with Grafana 11.6. Other versions may work.
 
 ## Quick start
 
@@ -26,9 +26,10 @@ You need [uv](https://github.com/astral-sh/uv) and a Grafana service-account tok
 
 2. Edit the file. Its comments and the `connections.schema.json` next to it describe every setting.
    The token goes in `api_key`, or in the environment as `GRAFANA_API_KEY_<CONNECTION_NAME>`
-   (upper case, hyphens become underscores). `GRAFANA_TIMEOUT_<CONNECTION_NAME>` overrides the timeout.
+   (upper case, hyphens become underscores). Keep the file out of version control if it
+   holds a token.
 
-3. Check it:
+3. Check the config and that Grafana can be reached:
 
    ```bash
    uvx mcp-read-only-grafana@latest test-connection
@@ -45,6 +46,10 @@ You need [uv](https://github.com/astral-sh/uv) and a Grafana service-account tok
    ```
 
    For the write command, use `uvx --from mcp-read-only-grafana@latest mcp-grafana-write`.
+   If the token is in the environment, pass it on with `-e NAME=value` (Claude Code) or
+   `--env NAME=value` (Codex) before the `--`.
+
+5. Ask the client to list your dashboards. Step 3 can pass with a wrong token; this cannot.
 
 `uvx mcp-read-only-grafana@latest --help` lists the other options.
 
@@ -55,8 +60,8 @@ the datasource unchanged, so a SQL datasource would run any statement its databa
 tool therefore looks up the datasource type in Grafana and refuses types whose queries can change
 data, including PostgreSQL, MySQL, SQL Server and InfluxDB, and any type it does not know.
 
-If a datasource uses a read-only database user, you can allow its type (see `list_datasources`) for
-that connection:
+If every datasource of a type uses a read-only database user, you can allow that type (see
+`list_datasources`) for the connection:
 
 ```yaml
 - connection_name: production_grafana
@@ -66,8 +71,8 @@ that connection:
 
 ## Session cookies (deprecated)
 
-A browser cookie (`grafana_session` or `grafana_sess`) works in place of a token, as `session_token` or
-`GRAFANA_SESSION_<CONNECTION_NAME>`. A token wins if both are set.
+The browser cookie `grafana_session` works in place of a token, as `session_token` or
+`GRAFANA_SESSION_<CONNECTION_NAME>`.
 
 Grafana replaces the cookie every 10 minutes. The server saves the new one in
 `~/.local/state/lukleh/mcp-read-only-grafana/session_tokens.json`, and that file overrides the
@@ -75,10 +80,6 @@ environment and `connections.yaml`. To use a new cookie of your own, remove the 
 
 ## Grafana behaviour worth knowing
 
-- Alerting resources written with `editable_in_ui: false` can only be changed or deleted with
-  `editable_in_ui: false` as well. The default `true` does not unlock them. The exceptions are
-  `update_rule_group`, where `true` unlocks the rules, and `delete_contact_point`, which ignores it.
-- Deleting an alerting resource that does not exist also reports success.
 - `search_dashboards` returns at most 1000 results per page by default, and 5000 at most.
 - Grafana's default alert state history returns at most 100 entries. A narrower time range can reach
   older ones.

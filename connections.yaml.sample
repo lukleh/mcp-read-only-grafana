@@ -16,7 +16,8 @@
   # api_key: glsa_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
   # Deprecated fallback: store a session cookie only for short-lived local use
   # session_token: your_grafana_session_cookie
-  # Optional: override default timeout (30 seconds)
+  # Optional: override default timeout (30 seconds). GRAFANA_TIMEOUT_<CONNECTION_NAME>
+  # in the environment wins
   # timeout: 60
   # Optional: let explore_query reach datasource types that are refused by default
   # because their queries can change data. Only for read-only database users.
