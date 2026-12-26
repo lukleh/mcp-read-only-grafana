@@ -6,7 +6,6 @@ workflow (trusted publisher), so there is no token to store.
 1. In `CHANGELOG.md`, move the `## [Unreleased]` items to a new `## [X.Y.Z] - YYYY-MM-DD` section.
    If write tools changed, say which command each item affects.
 2. Set `[project].version` in `pyproject.toml`, then run `uv sync --extra dev` to update `uv.lock`.
-   Commit both.
 3. Run the checks:
 
    ```bash
@@ -16,7 +15,7 @@ workflow (trusted publisher), so there is no token to store.
    uv run mcp-read-only-grafana test-connection  # optional, needs working connections
    ```
 
-4. Commit on `main`, then tag and push.
+4. Commit these files on `main`, then tag and push.
 
    ```bash
    git tag vX.Y.Z

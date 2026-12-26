@@ -2,12 +2,24 @@
 
 [![Tests](https://github.com/lukleh/mcp-read-only-grafana/actions/workflows/test.yml/badge.svg)](https://github.com/lukleh/mcp-read-only-grafana/actions/workflows/test.yml)
 
-An MCP (Model Context Protocol) server for one or more Grafana instances. The package has two commands:
+Lets an AI assistant such as Claude Code or Codex explore your Grafana: find dashboards, run the queries
+behind them, and look into alerts. It is an MCP (Model Context Protocol) server for one or more Grafana
+instances.
+
+Ask, for example:
+
+- "Find the dashboard for the checkout service and explain its panels."
+- "Which alerts are firing, and since when?"
+- "Show the error logs from Loki around the last deployment."
+
+Large dashboards are not a problem: the assistant can read an overview first and then single panels.
+
+The package has two commands:
 
 - `mcp-read-only-grafana` reads dashboards, folders, datasources, alerts, annotations, users and
-  teams, and runs datasource queries. It cannot change Grafana.
-- `mcp-grafana-write` has the same tools plus tools that save dashboards, create folders, and create, change and
-  **delete** alerting resources. Add it only when you need that.
+  teams, and runs Prometheus, Loki and other datasource queries. It cannot change Grafana.
+- `mcp-grafana-write` has the same tools plus tools that save dashboards, create folders, and
+  create, change and **delete** alerting resources. Add it only when you need that.
 
 Tested with Grafana 11.6. Other versions may work.
 
@@ -24,10 +36,11 @@ You need [uv](https://github.com/astral-sh/uv) and a Grafana service-account tok
 
    `@latest` matters: without it, `uvx` can keep running an old cached release.
 
-2. Edit the file. Its comments and the `connections.schema.json` next to it describe every setting.
-   The token goes in `api_key`, or in the environment as `GRAFANA_API_KEY_<CONNECTION_NAME>`
-   (upper case, hyphens become underscores). Keep the file out of version control if it
-   holds a token.
+2. Edit the file. Remove the example connections you do not use, because one without a token or cookie
+   stops the server from starting. The comments and the `connections.schema.json` next to the file
+   describe every setting. The token goes in `api_key`, or in the environment as
+   `GRAFANA_API_KEY_<CONNECTION_NAME>` (upper case, hyphens become underscores). Keep the file out of
+   version control if it holds a token.
 
 3. Check the config and that Grafana can be reached:
 
@@ -69,6 +82,8 @@ If every datasource of a type uses a read-only database user, you can allow that
   explore_extra_datasource_types: [grafana-postgresql-datasource]
 ```
 
+SQL expressions stay refused, because some Grafana versions let them run commands on the Grafana host.
+
 ## Session cookies (deprecated)
 
 The browser cookie `grafana_session` works in place of a token, as `session_token` or
@@ -91,8 +106,8 @@ uv sync --extra dev
 uv run pytest -q
 ```
 
-[AGENTS.md](AGENTS.md) describes the test suites and their configuration, and
-[RELEASING.md](RELEASING.md) the releases.
+[AGENTS.md](https://github.com/lukleh/mcp-read-only-grafana/blob/main/AGENTS.md) describes the test suites and their
+configuration, and [RELEASING.md](https://github.com/lukleh/mcp-read-only-grafana/blob/main/RELEASING.md) the releases.
 
 ## License
 
