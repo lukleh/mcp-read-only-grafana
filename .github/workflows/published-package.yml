@@ -1,0 +1,41 @@
+name: Published package
+
+# Users install from PyPI with the newest dependencies that the package allows,
+# so a release of a dependency can break them without a change here.
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/published-package.yml
+      - tests/check_published_package.py
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest and the newest version that the package supports.
+        python-version: ["3.11", "3.15"]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v7
+      with:
+        version: "latest"
+        enable-cache: false
+
+    - name: Install the published package and use it over MCP
+      run: |
+        uv run --no-project --python ${{ matrix.python-version }} \
+          tests/check_published_package.py ${{ matrix.python-version }}
