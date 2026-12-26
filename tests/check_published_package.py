@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -73,13 +74,14 @@ def check(command: str, python: str, home: Path, url: str) -> None:
         *("--state-dir", f"{home}/state"),
         *("--cache-dir", f"{home}/cache"),
     ]
-    # The names of the connection below and of those in the sample config.
-    names = ("CHECK", "PRODUCTION_GRAFANA", "STAGING_GRAFANA")
-    env = os.environ | {f"GRAFANA_API_KEY_{name}": TOKEN for name in names}
+    env = os.environ | {"GRAFANA_API_KEY_CHECK": TOKEN}
     subprocess.run([*run, "--write-sample-config"], env=env, check=True)
     config = home / "config" / "connections.yaml"
     if command == "mcp-read-only-grafana":
-        subprocess.run([*run, "validate-config"], env=env, check=True)
+        # Every connection of the sample needs a key to be valid.
+        names = re.findall(r"^- connection_name: (\w+)$", config.read_text(), re.M)
+        keys = {f"GRAFANA_API_KEY_{name.upper()}": TOKEN for name in names}
+        subprocess.run([*run, "validate-config"], env=env | keys, check=True)
     json.loads((home / "config" / "connections.schema.json").read_text())
     config.write_text(f"- connection_name: check\n  url: {url}\n  description: check\n")
 
