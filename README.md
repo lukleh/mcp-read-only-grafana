@@ -27,8 +27,8 @@ Tested with Grafana 11.6. Other versions may work.
 ## Quick start
 
 You need [uv](https://github.com/astral-sh/uv) and a Grafana service-account token (**Administration
--> Service Accounts**) with only the permissions you need. To read, the Viewer role is enough, except for
-users, teams and the version history of dashboards.
+-> Users and access -> Service accounts**) with only the permissions you need. To read, the Viewer
+role is enough, except for users, teams and the version history of dashboards.
 
 1. Write a sample config to `~/.config/lukleh/mcp-read-only-grafana/connections.yaml`:
 
