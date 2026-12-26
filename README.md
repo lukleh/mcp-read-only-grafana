@@ -451,9 +451,9 @@ Get alert state transition history. Useful for debugging alert behavior and unde
 - `connection_name` (required): Name of the Grafana connection
 - `rule_uid` (optional): UID of the rule. Required, unless Grafana keeps its state history in Loki
 - `labels` (optional): Label matchers. Only applied when Grafana keeps its state history in Loki
-- `from_time` (optional): Start time (ISO 8601 or relative like "now-1h")
-- `to_time` (optional): End time (ISO 8601 or relative like "now")
-- `limit` (optional): Maximum number of history entries, keeping the newest. Grafana's default state history returns at most 100; a narrower time range can reach older ones
+- `from_time` (optional): Start time (ISO 8601 or relative like "now-1h"). Without it, everything up to `to_time`; a state history in Loki shortens that to its maximum query length, 30 days by default
+- `to_time` (optional): End time (ISO 8601 or relative like "now"). Without it, everything up to the newest entry
+- `limit` (optional): Maximum number of history entries, keeping the newest. Grafana's default state history returns at most 100; one in Loki returns 1000 by default and at most 5000. A narrower time range can reach older ones
 
 **Returns:** State history entries with timestamps and state transitions (Normal, Pending, Alerting, NoData, Error)
 

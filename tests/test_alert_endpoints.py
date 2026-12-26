@@ -144,8 +144,17 @@ async def test_list_annotations_preserves_dashboard_zero(session_connection):
 @pytest.mark.asyncio
 async def test_state_history_sends_labels_and_refuses_an_empty_limit(
     session_connection,
+    monkeypatch,
 ):
-    """Grafana reads labels from `labels_<name>`, and only with Loki history."""
+    """Grafana reads labels from `labels_<name>`, and only with Loki history.
+
+    Loki history also needs both ends of the range, even when none was asked for.
+    The end is an hour ahead, in case the clock here is behind Grafana's.
+    """
+    monkeypatch.setattr(
+        "mcp_read_only_grafana.grafana_connector.current_time_ns",
+        lambda: 1_700_000_000_500_000_000,
+    )
     sent: list[dict[str, str]] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -154,12 +163,17 @@ async def test_state_history_sends_labels_and_refuses_an_empty_limit(
 
     connector = create_mock_connector(session_connection, handler)
     await connector.get_alert_state_history(rule_uid="r", labels={"team": "ops"})
+    await connector.get_alert_state_history(rule_uid="r", limit=2000)
     for limit in (0, -1):
         with pytest.raises(ValueError, match="at least 1"):
             await connector.get_alert_state_history(rule_uid="r", limit=limit)
     await connector.client.aclose()
 
-    assert sent == [{"ruleUID": "r", "labels_team": "ops"}]
+    everything = {"ruleUID": "r", "from": "1", "to": "1700003601"}
+    assert sent == [
+        everything | {"labels_team": "ops"},
+        everything | {"limit": "2000"},
+    ]
 
 
 @pytest.mark.asyncio

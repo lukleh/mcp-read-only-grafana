@@ -38,6 +38,8 @@ both commands against it, and these fixes come from them.
   invalid time is now an error.
 - `get_alert_state_history` applies `limit` and returns correct timestamps.
   Grafana's default state history still returns at most 100 entries.
+- `get_alert_state_history` without a time range finds the entries of a state
+  history kept in Loki. It returned none.
 - `list_users` applies `page` and `per_page`.
 - `explore_query` passes on `max_data_points` and `interval_ms`. Loki uses only
   `interval_ms`.

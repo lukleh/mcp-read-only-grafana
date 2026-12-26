@@ -1209,9 +1209,14 @@ class GrafanaConnector:
                 only the Loki state history does without
             labels: Label matchers. Only the Loki state history applies them;
                 Grafana's default one ignores them
-            from_time: Start time (ISO 8601 or relative like "now-1h")
-            to_time: End time (ISO 8601 or relative like "now")
-            limit: Maximum number of history entries to return
+            from_time: Start time (ISO 8601 or relative like "now-1h"). Without it,
+                everything up to to_time; the Loki state history shortens that to
+                its maximum query length, 30 days by default
+            to_time: End time (ISO 8601 or relative like "now"). Without it,
+                everything up to the newest entry
+            limit: Maximum number of history entries to return, keeping the newest.
+                Grafana's default state history returns at most 100; the Loki one
+                1000 by default and at most 5000
 
         Returns:
             Dict containing state history entries with timestamps and state transitions.
@@ -1223,7 +1228,9 @@ class GrafanaConnector:
             # Convert labels dict to query format
             for key, value in labels.items():
                 params[f"labels_{key}"] = value
-        params |= to_unix_range(from_time, to_time, current_time_ns(), "s")
+        # Always a full range: without one, the Loki state history searches 1970.
+        # It ends in the future, so that a slow clock here hides no new entries.
+        params |= to_unix_range(from_time, to_time or "now+1h", current_time_ns(), "s")
         if limit is not None:
             if limit < 1:
                 raise ValueError("limit must be at least 1")

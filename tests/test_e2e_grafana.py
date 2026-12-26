@@ -215,8 +215,18 @@ def _dashboard(uid: str, title: str) -> dict[str, Any]:
     }
 
 
+@dataclass
+class Services:
+    """A Docker network with the Prometheus and Loki that every Grafana here uses."""
+
+    network: str
+    # Starts one more container there and returns its address on this machine.
+    start: Callable[..., str]
+    loki: str
+
+
 @pytest.fixture(scope="module")
-def grafana() -> Iterator[Grafana]:
+def services() -> Iterator[Services]:
     if not _docker_is_available():
         # A silent skip in CI would look like a pass.
         if os.getenv("CI"):
@@ -224,7 +234,6 @@ def grafana() -> Iterator[Grafana]:
         pytest.skip("The end-to-end tests need Docker")
 
     name = f"mcp-grafana-e2e-{uuid4().hex[:8]}"
-    password = uuid4().hex
     containers: list[str] = []
 
     def start(service: str, port: int, image: str, *env: str) -> str:
@@ -242,42 +251,10 @@ def grafana() -> Iterator[Grafana]:
         _docker("network", "create", name)
         prometheus = start("prometheus", 9090, PROMETHEUS_IMAGE)
         loki = start("loki", 3100, LOKI_IMAGE)
-        url = start(
-            "grafana",
-            3000,
-            GRAFANA_IMAGE,
-            f"GF_SECURITY_ADMIN_PASSWORD={password}",
-            "GF_ANALYTICS_REPORTING_ENABLED=false",
-            "GF_ANALYTICS_CHECK_FOR_UPDATES=false",
-            "GF_PLUGINS_PREINSTALL_DISABLED=true",
-        )
-        with httpx.Client(base_url=url, auth=("admin", password), timeout=20) as admin:
-            _wait_for(lambda: admin.get("/api/health").is_success, "Grafana")
-            _wait_for(
-                lambda: httpx.get(f"{prometheus}/-/ready").is_success, "Prometheus"
-            )
-            tokens = {}
-            for role in ("Viewer", "Admin"):
-                account = admin.post(
-                    "/api/serviceaccounts", json={"name": role, "role": role}
-                ).json()
-                tokens[role] = admin.post(
-                    f"/api/serviceaccounts/{account['id']}/tokens", json={"name": role}
-                ).json()["key"]
-            running = Grafana(
-                url=url,
-                admin=admin,
-                viewer_token=tokens["Viewer"],
-                admin_token=tokens["Admin"],
-                now=int(time.time()),
-            )
-            _seed(
-                running,
-                f"http://{name}-prometheus:9090",
-                f"http://{name}-loki:3100",
-            )
-            _push_logs(loki, running.now)
-            yield running
+        _wait_for(lambda: httpx.get(f"{prometheus}/-/ready").is_success, "Prometheus")
+        # Grafana does not retry writing its state history.
+        _push(loki, {"app": "ready"}, int(time.time()), "ready")
+        yield Services(name, start, loki)
     finally:
         for container in containers:
             subprocess.run(
@@ -288,21 +265,87 @@ def grafana() -> Iterator[Grafana]:
         )
 
 
-def _push_logs(loki: str, now: int) -> None:
-    """One line from a minute ago and one from 90 minutes ago."""
-    streams = [
-        {
-            "stream": {"app": "e2e", "age": age},
-            "values": [[f"{now - seconds}000000000", f"{age} line"]],
-        }
-        for age, seconds in (("new", 60), ("old", 90 * 60))
-    ]
+@contextlib.contextmanager
+def _running_grafana(services: Services, name: str, *env: str) -> Iterator[Grafana]:
+    """Start one more Grafana and seed it."""
+    password = uuid4().hex
+    url = services.start(
+        name,
+        3000,
+        GRAFANA_IMAGE,
+        f"GF_SECURITY_ADMIN_PASSWORD={password}",
+        "GF_ANALYTICS_REPORTING_ENABLED=false",
+        "GF_ANALYTICS_CHECK_FOR_UPDATES=false",
+        "GF_PLUGINS_PREINSTALL_DISABLED=true",
+        *env,
+    )
+    with httpx.Client(base_url=url, auth=("admin", password), timeout=20) as admin:
+        _wait_for(lambda: admin.get("/api/health").is_success, "Grafana")
+        tokens = {}
+        for role in ("Viewer", "Admin"):
+            account = admin.post(
+                "/api/serviceaccounts", json={"name": role, "role": role}
+            ).json()
+            tokens[role] = admin.post(
+                f"/api/serviceaccounts/{account['id']}/tokens", json={"name": role}
+            ).json()["key"]
+        running = Grafana(
+            url=url,
+            admin=admin,
+            viewer_token=tokens["Viewer"],
+            admin_token=tokens["Admin"],
+            now=int(time.time()),
+        )
+        _seed(
+            running,
+            f"http://{services.network}-prometheus:9090",
+            f"http://{services.network}-loki:3100",
+        )
+        yield running
+
+
+@pytest.fixture(scope="module")
+def grafana(services: Services) -> Iterator[Grafana]:
+    with _running_grafana(services, "grafana") as running:
+        _push_logs(services.loki, running.now)
+        yield running
+
+
+@pytest.fixture(scope="module")
+def grafana_with_loki_history(services: Services) -> Iterator[Grafana]:
+    # Without all three toggles, Grafana keeps using its default state history.
+    toggles = " ".join(
+        f"alertStateHistoryLoki{part}" for part in ("Secondary", "Primary", "Only")
+    )
+    history = "GF_UNIFIED_ALERTING_STATE_HISTORY"
+    with _running_grafana(
+        services,
+        "grafana-loki-history",
+        f"GF_FEATURE_TOGGLES_ENABLE={toggles}",
+        f"{history}_ENABLED=true",
+        f"{history}_BACKEND=loki",
+        f"{history}_LOKI_REMOTE_URL=http://{services.network}-loki:3100",
+    ) as running:
+        yield running
+
+
+def _push(loki: str, labels: dict[str, str], seconds: int, line: str) -> None:
+    """Write one line, as soon as Loki accepts any."""
+    stream = {"stream": labels, "values": [[f"{seconds}000000000", line]]}
     _wait_for(
         lambda: (
-            httpx.post(f"{loki}/loki/api/v1/push", json={"streams": streams}).is_success
+            httpx.post(
+                f"{loki}/loki/api/v1/push", json={"streams": [stream]}
+            ).is_success
         ),
         "Loki",
     )
+
+
+def _push_logs(loki: str, now: int) -> None:
+    """One line from a minute ago and one from 90 minutes ago."""
+    for age, seconds in (("new", 60), ("old", 90 * 60)):
+        _push(loki, {"app": "e2e", "age": age}, now - seconds, f"{age} line")
 
 
 class Server:
@@ -703,6 +746,42 @@ async def test_the_state_history_is_filtered(read_only) -> None:
             "get_alert_state_history", rule_uid="twins-rule", from_time="rubbish"
         )
         assert "Unsupported time" in text
+
+
+async def test_the_state_history_in_loki_is_filtered(
+    grafana_with_loki_history: Grafana, tmp_path: Path
+) -> None:
+    running = grafana_with_loki_history
+    async with running_server(
+        "mcp-read-only-grafana", tmp_path, running.url, running.viewer_token
+    ) as server:
+        await _wait_until_firing(server)
+
+        async def twins(**arguments: Any) -> list[str]:
+            """The "twin" label of every transition found."""
+            answer = await server.ok("get_alert_state_history", **arguments)
+            columns = answer["data"]["values"]
+            lines = columns[1] if columns else []
+            return sorted(line["labels"].get("twin", "") for line in lines)
+
+        # With a range, as the wait must not depend on what is tested below. Only
+        # the Loki history answers without a rule, so this also proves it is used.
+        deadline = time.monotonic() + 30
+        while len(found := await twins(from_time="now-1h")) < 4:
+            assert time.monotonic() < deadline, f"no four transitions: {found}"
+            await asyncio.sleep(0.5)
+        assert found == ["", "", "a", "b"]
+
+        rule = {"rule_uid": "twins-rule"}
+        for times in ({}, {"from_time": "now-1h"}, {"to_time": "now"}):
+            assert await twins(**times) == found
+            assert await twins(**rule, **times) == ["a", "b"]
+            assert await twins(rule_uid="quiet-rule", **times) == []
+            assert len(await twins(**rule, limit=1, **times)) == 1
+            assert await twins(**rule, labels={"twin": "a"}, **times) == ["a"]
+            assert await twins(**rule, labels={"twin": "c"}, **times) == []
+        assert await twins(**rule, from_time="now-3h", to_time="now-2h") == []
+        assert await twins(**rule, to_time="now-2h") == []
 
 
 async def test_annotations_are_filtered(read_only) -> None:

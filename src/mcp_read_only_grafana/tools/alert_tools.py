@@ -211,10 +211,14 @@ def register_alert_tools(
                 history in Loki
             labels: Label matchers. Only applied when Grafana keeps its state
                 history in Loki; ignored otherwise
-            from_time: Start time (ISO 8601 or relative like "now-1h")
-            to_time: End time (ISO 8601 or relative like "now")
+            from_time: Start time (ISO 8601 or relative like "now-1h"). Without it,
+                everything up to to_time; a state history in Loki shortens that to
+                its maximum query length, 30 days by default
+            to_time: End time (ISO 8601 or relative like "now"). Without it,
+                everything up to the newest entry
             limit: Maximum number of history entries to return, keeping the newest.
-                Grafana's default state history returns at most 100
+                Grafana's default state history returns at most 100; one in Loki
+                returns 1000 by default and at most 5000
 
         Returns:
             JSON string with state history entries including timestamps and state transitions.
