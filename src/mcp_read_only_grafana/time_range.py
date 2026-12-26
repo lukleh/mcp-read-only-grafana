@@ -14,12 +14,16 @@ def current_time_ns() -> int:
     return time.time_ns()
 
 
+def is_relative_time(value: str) -> bool:
+    """Tell whether a time counts from now, as "now-1h" does."""
+    return value.strip().startswith("now")
+
+
 def _relative_to_ns(value: str, now_ns: int) -> int | None:
     """Resolve "now"/"now-1h" to Unix nanoseconds; None for absolute times."""
-    text = value.strip()
-    if not text.startswith("now"):
+    if not is_relative_time(value):
         return None
-    match = _RELATIVE_TIME.fullmatch(text)
+    match = _RELATIVE_TIME.fullmatch(value.strip())
     if match is None:
         raise ValueError(
             f"Unsupported relative time '{value}'. Use 'now' with offsets in "
@@ -33,15 +37,15 @@ def _relative_to_ns(value: str, now_ns: int) -> int | None:
 
 
 def to_prometheus_time(value: str, now_ns: int) -> str:
-    """Return a Prometheus timestamp: Unix seconds, or the absolute input as is."""
+    """Return a Prometheus timestamp: Unix seconds, or the absolute input."""
     resolved = _relative_to_ns(value, now_ns)
     if resolved is None:
-        return value
+        return value.strip()
     seconds, remainder = divmod(resolved, _NS_PER_SECOND)
     return f"{seconds}.{remainder // 1_000_000:03d}"
 
 
 def to_loki_time(value: str, now_ns: int) -> str:
-    """Return a Loki timestamp: Unix nanoseconds, or the absolute input as is."""
+    """Return a Loki timestamp: Unix nanoseconds, or the absolute input."""
     resolved = _relative_to_ns(value, now_ns)
-    return value if resolved is None else str(resolved)
+    return value.strip() if resolved is None else str(resolved)

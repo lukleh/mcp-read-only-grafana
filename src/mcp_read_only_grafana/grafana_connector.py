@@ -19,7 +19,12 @@ from .explore_guard import (
     datasource_references,
     reject_ambiguous_keys,
 )
-from .time_range import current_time_ns, to_loki_time, to_prometheus_time
+from .time_range import (
+    current_time_ns,
+    is_relative_time,
+    to_loki_time,
+    to_prometheus_time,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -616,7 +621,7 @@ class GrafanaConnector:
             if exc.status_code != 404:
                 raise
             # 404 means unified alerting is not available; try legacy alerts
-            return await self._list_legacy_alerts()
+            return await self._list_legacy_alerts(folder_uid)
 
         # Flatten the nested structure and filter by folder if specified
         allowed_namespaces = None
@@ -664,9 +669,16 @@ class GrafanaConnector:
             namespaces.add(title)
         return namespaces
 
-    async def _list_legacy_alerts(self) -> list[dict[str, Any]]:
+    async def _list_legacy_alerts(
+        self, folder_uid: str | None = None
+    ) -> list[dict[str, Any]]:
         """List legacy alert rules (for older Grafana versions)"""
-        alerts = await self._get("/alerts")
+        params = {}
+        if folder_uid:
+            # The legacy API filters by numeric folder ID only.
+            folder = await self._get(f"/folders/{_segment(folder_uid)}")
+            params["folderId"] = folder["id"]
+        alerts = await self._get("/alerts", **params)
         formatted_alerts = []
         for alert in alerts:
             formatted = {
@@ -827,6 +839,9 @@ class GrafanaConnector:
         now_ns = current_time_ns()
         if time_from:
             params["start"] = to_loki_time(time_from, now_ns)
+            if not time_to and is_relative_time(time_from):
+                # Loki would end at its own clock, which can be before the start.
+                time_to = "now"
         if time_to:
             params["end"] = to_loki_time(time_to, now_ns)
 

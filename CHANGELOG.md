@@ -7,6 +7,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `list_alerts` applies `folder_uid` on Grafana servers with legacy alerting. It
+  returned the alerts of every folder. An unknown folder is now an error there.
+- `query_loki` with a relative `time_from` and no `time_to` ends at the same
+  clock it starts from. Short ranges could fail when the clocks of this computer
+  and the Loki server differ.
+- `query_prometheus` and `query_loki` ignore spaces around absolute timestamps.
+
 ## [0.5.0] - 2026-12-26
 
 ### Security

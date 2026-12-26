@@ -102,6 +102,11 @@ def fixed_time(monkeypatch):
             "query_range",
             {"start": "2026-01-01T00:00:00+01:00", "end": "1767230000", "step": "60"},
         ),
+        (
+            {"time_from": " 1767226000", "time_to": "1767230000 ", "step": "60"},
+            "query_range",
+            {"start": "1767226000", "end": "1767230000", "step": "60"},
+        ),
         ({}, "query", {}),
         ({"time_to": "now-5m"}, "query", {"time": "1699999700.123"}),
     ],
@@ -152,6 +157,16 @@ async def test_prometheus_rejects_unusable_times(tmp_path, arguments, message):
             {"time_from": "1699996400000000000", "time_to": "2026-01-01T00:00:00Z"},
             {"start": "1699996400000000000", "end": "2026-01-01T00:00:00Z"},
         ),
+        # Both ends come from the same clock.
+        (
+            {"time_from": "now-5s"},
+            {"start": "1699999995123456789", "end": "1700000000123456789"},
+        ),
+        ({"time_from": "1699996400000000000"}, {"start": "1699996400000000000"}),
+        (
+            {"time_from": " 1699996400000000000 ", "time_to": " now "},
+            {"start": "1699996400000000000", "end": "1700000000123456789"},
+        ),
         ({}, {}),
     ],
 )
@@ -193,6 +208,31 @@ async def test_list_alerts_uses_legacy_api_when_unified_is_missing(tmp_path):
 
     assert not is_error, text
     assert [alert["id"] for alert in json.loads(text)] == [7]
+
+
+async def test_list_alerts_filters_legacy_alerts_by_folder(tmp_path):
+    grafana = FakeGrafana(
+        tmp_path,
+        {
+            "/api/folders/ops": (200, {"id": 12, "uid": "ops", "title": "Ops"}),
+            "/api/alerts": (200, [{"id": 7, "name": "CPU"}]),
+        },
+    )
+
+    is_error, text = await grafana.call("list_alerts", folder_uid="ops")
+
+    assert not is_error, text
+    assert [alert["name"] for alert in json.loads(text)] == ["CPU"]
+    assert dict(grafana.requests[-1].url.params) == {"folderId": "12"}
+
+
+async def test_list_alerts_reports_unknown_folder_on_legacy_api(tmp_path):
+    grafana = FakeGrafana(tmp_path, {"/api/alerts": (200, [{"id": 7}])})
+
+    is_error, _ = await grafana.call("list_alerts", folder_uid="missing")
+
+    assert is_error
+    assert "/api/alerts" not in [request.url.path for request in grafana.requests]
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 500])
