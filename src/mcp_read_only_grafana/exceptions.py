@@ -59,15 +59,18 @@ class PermissionDeniedError(GrafanaError):
     Attributes:
         connection_name: The connection where permission was denied.
         operation: Optional description of the attempted operation.
+        message: What Grafana said about it.
     """
 
-    def __init__(self, connection_name: str, operation: str = ""):
+    def __init__(self, connection_name: str, operation: str = "", message: str = ""):
         self.connection_name = connection_name
         self.operation = operation
+        self.message = message
+        reason = f" Grafana said: {message}" if message else ""
         detail = f" for {operation}" if operation else ""
         super().__init__(
             f"Permission denied for {connection_name}{detail}. "
-            "User may lack required permissions."
+            f"User may lack required permissions.{reason}"
         )
 
 

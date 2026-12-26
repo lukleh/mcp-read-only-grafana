@@ -7,6 +7,47 @@ and this project aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+The supported version is now Grafana 11.6.16. End-to-end tests run every tool of
+both commands against it, and these fixes come from them.
+
+### Changed
+
+- `list_folders` includes nested folders and returns `parent_uid`. It no longer
+  returns `can_admin`, `can_edit`, `can_save`, `created` and `updated`, which were
+  always false or empty.
+- `list_alerts` with an unknown `folder_uid` is an error instead of an empty list,
+  as it already was with legacy alerting. A folder title is no longer accepted.
+- `explore_query` without a time range covers the last hour. It queried 1970.
+  `range_to` without `range_from` is refused, and so are `maxDataPoints` and
+  `intervalMs` in `additional_options`, where they had no effect.
+- `get_alert_state_history` refuses a `limit` below 1.
+- `get_datasource_health` returns a failed health check as its result instead of
+  as an error, and reports unknown and unsupported datasources on Grafana 11.
+
+### Fixed
+
+- `get_dashboard_versions` works on Grafana 11. It always failed.
+- `export_alert_rule`, `export_rule_group` and `export_all_alert_rules` work. They
+  always failed, because Grafana answered with YAML.
+- `list_folder_dashboards` returns only the dashboards of the folder. It returned
+  those of every folder.
+- `list_alerts` with a `folder_uid` leaves out the alerts of other folders with the
+  same title, and fills in `no_data_state` and `exec_err_state`.
+- `list_annotations` and `get_alert_state_history` apply relative times, RFC3339
+  and a range with only one end. They ignored all of these without an error. An
+  invalid time is now an error.
+- `get_alert_state_history` applies `limit` and returns correct timestamps.
+  Grafana's default state history still returns at most 100 entries.
+- `list_users` applies `page` and `per_page`.
+- `explore_query` passes on `max_data_points` and `interval_ms`. Loki uses only
+  `interval_ms`.
+- Errors for missing permissions include Grafana's explanation. For a provisioned
+  resource, they say that `editable_in_ui=false` is needed.
+- `list_notification_templates` returns an empty list instead of null.
+- `list_annotations` returns `dashboard_uid`.
+- The README and tool descriptions match what Grafana does, including the names of
+  nine write tool parameters.
+
 ## [0.5.1] - 2026-12-26
 
 ### Fixed

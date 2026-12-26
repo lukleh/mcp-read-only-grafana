@@ -48,7 +48,12 @@ jobs:
 
     - name: Run tests
       run: |
-        uv run pytest --junitxml=test-results/junit.xml
+        uv run pytest -m "not e2e" --junitxml=test-results/junit.xml
+
+    - name: Run end-to-end tests against Grafana in Docker
+      if: matrix.python-version == '3.12'
+      run: |
+        uv run pytest -v -m e2e
 
     - name: Upload test results
       if: always()

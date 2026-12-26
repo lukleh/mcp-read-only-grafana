@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from mcp_read_only_grafana.config import GrafanaConnection
-from mcp_read_only_grafana.exceptions import GrafanaAPIError, PermissionDeniedError
+from mcp_read_only_grafana.exceptions import GrafanaAPIError
 from mcp_read_only_grafana.grafana_connector import GrafanaConnector
 
 
@@ -84,108 +84,44 @@ async def test_get_alert_rule_by_uid_raises_not_found(session_connection):
 
 
 @pytest.mark.asyncio
-async def test_list_alerts_filters_by_folder_uid_or_title(session_connection):
-    """Folder filters should match the exact folder title/uid instead of a prefix."""
+async def test_list_alerts_filters_by_folder_uid(session_connection):
+    """The rule's own folder UID counts, not the title its group is listed under."""
+
+    def group(uid: str, folder: str) -> dict:
+        rule = {"grafana_alert": {"uid": uid, "title": uid, "namespace_uid": folder}}
+        return {"name": "group", "interval": "1m", "rules": [rule]}
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/folders/folder-1":
-            return httpx.Response(200, json={"uid": "folder-1", "title": "Operations"})
-        if request.url.path == "/api/ruler/grafana/api/v1/rules":
-            return httpx.Response(
-                200,
-                json={
-                    "Operations": [
-                        {
-                            "name": "ops-group",
-                            "interval": "1m",
-                            "rules": [
-                                {"grafana_alert": {"uid": "ops-1", "title": "Ops"}}
-                            ],
-                        }
-                    ],
-                    "ops-staging": [
-                        {
-                            "name": "staging-group",
-                            "interval": "1m",
-                            "rules": [
-                                {
-                                    "grafana_alert": {
-                                        "uid": "staging-1",
-                                        "title": "Staging",
-                                    }
-                                }
-                            ],
-                        }
-                    ],
-                },
-            )
-        raise AssertionError(f"Unexpected request: {request.url}")
+        path = request.url.path
+        if path.startswith("/api/folders/"):
+            known = path.removeprefix("/api/folders/").startswith("folder-")
+            return httpx.Response(200 if known else 404, json={})
+        assert path == "/api/ruler/grafana/api/v1/rules"
+        return httpx.Response(
+            200,
+            json={
+                "Ops": [group("top", "folder-1"), group("twin", "folder-2")],
+                "Parent/Ops": [group("nested", "folder-3")],
+            },
+        )
 
     connector = create_mock_connector(session_connection, handler)
-    result = await connector.list_alerts(folder_uid="folder-1")
+    found = {
+        folder: [alert["uid"] for alert in await connector.list_alerts(folder)]
+        for folder in ("folder-1", "folder-2", "folder-3", "folder-4")
+    }
+    # A title is not a UID, and an unknown folder is not an empty one.
+    with pytest.raises(GrafanaAPIError) as exc_info:
+        await connector.list_alerts("Ops")
+    assert exc_info.value.status_code == 404
     await connector.client.aclose()
 
-    assert [alert["uid"] for alert in result] == ["ops-1"]
-
-
-@pytest.mark.asyncio
-async def test_list_alerts_falls_back_when_folder_lookup_is_missing(session_connection):
-    """A missing folder lookup should fall back to matching the raw folder UID."""
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/folders/folder-1":
-            return httpx.Response(404, text="folder missing")
-        if request.url.path == "/api/ruler/grafana/api/v1/rules":
-            return httpx.Response(
-                200,
-                json={
-                    "folder-1": [
-                        {
-                            "name": "ops-group",
-                            "interval": "1m",
-                            "rules": [
-                                {"grafana_alert": {"uid": "ops-1", "title": "Ops"}}
-                            ],
-                        }
-                    ],
-                    "other-folder": [
-                        {
-                            "name": "other-group",
-                            "interval": "1m",
-                            "rules": [
-                                {"grafana_alert": {"uid": "other-1", "title": "Other"}}
-                            ],
-                        }
-                    ],
-                },
-            )
-        raise AssertionError(f"Unexpected request: {request.url}")
-
-    connector = create_mock_connector(session_connection, handler)
-    result = await connector.list_alerts(folder_uid="folder-1")
-    await connector.client.aclose()
-
-    assert [alert["uid"] for alert in result] == ["ops-1"]
-
-
-@pytest.mark.asyncio
-async def test_list_alerts_propagates_non_404_folder_lookup_errors(session_connection):
-    """Folder lookup failures other than 404 should still surface to callers."""
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/folders/folder-1":
-            return httpx.Response(403, text="forbidden")
-        if request.url.path == "/api/ruler/grafana/api/v1/rules":
-            return httpx.Response(200, json={"folder-1": []})
-        raise AssertionError(f"Unexpected request: {request.url}")
-
-    connector = create_mock_connector(session_connection, handler)
-
-    with pytest.raises(PermissionDeniedError) as exc_info:
-        await connector.list_alerts(folder_uid="folder-1")
-
-    await connector.client.aclose()
-    assert "read" in str(exc_info.value)
+    assert found == {
+        "folder-1": ["top"],
+        "folder-2": ["twin"],
+        "folder-3": ["nested"],
+        "folder-4": [],
+    }
 
 
 @pytest.mark.asyncio
@@ -203,3 +139,42 @@ async def test_list_annotations_preserves_dashboard_zero(session_connection):
 
     assert result == []
     assert "dashboardId=0" in captured["query"]
+
+
+@pytest.mark.asyncio
+async def test_state_history_sends_labels_and_refuses_an_empty_limit(
+    session_connection,
+):
+    """Grafana reads labels from `labels_<name>`, and only with Loki history."""
+    sent: list[dict[str, str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(dict(request.url.params))
+        return httpx.Response(200, json={"data": {"values": []}})
+
+    connector = create_mock_connector(session_connection, handler)
+    await connector.get_alert_state_history(rule_uid="r", labels={"team": "ops"})
+    for limit in (0, -1):
+        with pytest.raises(ValueError, match="at least 1"):
+            await connector.get_alert_state_history(rule_uid="r", limit=limit)
+    await connector.client.aclose()
+
+    assert sent == [{"ruleUID": "r", "labels_team": "ops"}]
+
+
+@pytest.mark.asyncio
+async def test_list_folders_reads_every_page(session_connection, monkeypatch):
+    monkeypatch.setattr("mcp_read_only_grafana.grafana_connector.SEARCH_PAGE_SIZE", 2)
+    uids = ["a", "b", "c", "d"]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        assert (params["type"], params["limit"]) == ("dash-folder", "2")
+        start = (int(params["page"]) - 1) * 2
+        return httpx.Response(200, json=[{"uid": u} for u in uids[start : start + 2]])
+
+    connector = create_mock_connector(session_connection, handler)
+    folders = await connector.list_folders()
+    await connector.client.aclose()
+
+    assert [folder["uid"] for folder in folders] == uids

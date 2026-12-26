@@ -480,7 +480,10 @@ class TestAlertingRulerAPI:
 
         # Get the first namespace
         namespace = next(iter(all_rules.keys()))
-        result = await grafana_connector.get_ruler_namespace_rules(namespace)
+        folder_uid = all_rules[namespace][0]["rules"][0]["grafana_alert"][
+            "namespace_uid"
+        ]
+        result = await grafana_connector.get_ruler_namespace_rules(folder_uid)
 
         assert isinstance(
             result, dict
@@ -509,7 +512,8 @@ class TestAlertingRulerAPI:
         if not group_name:
             pytest.skip("Rule group missing name field")
 
-        result = await grafana_connector.get_ruler_group(namespace, group_name)
+        folder_uid = groups[0]["rules"][0]["grafana_alert"]["namespace_uid"]
+        result = await grafana_connector.get_ruler_group(folder_uid, group_name)
 
         assert isinstance(result, dict), "Expected rule group object"
         assert "name" in result, "Rule group should have name field"
@@ -578,7 +582,12 @@ class TestAlertStateAndFiring:
     @handle_errors_gracefully
     async def test_get_alert_state_history(self, grafana_connector):
         """Test GET /api/v1/rules/history - Get alert state history."""
-        result = await grafana_connector.get_alert_state_history(limit=10)
+        alerts = await grafana_connector.list_alerts()
+        if not alerts:
+            pytest.skip("No alerts available to test history")
+        result = await grafana_connector.get_alert_state_history(
+            rule_uid=alerts[0]["uid"], limit=10
+        )
 
         # This endpoint may return dict or list depending on Grafana version
         assert result is not None, "Expected history response"
