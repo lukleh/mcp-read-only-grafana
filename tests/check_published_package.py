@@ -67,21 +67,20 @@ def stop(server: subprocess.Popen[str]) -> None:
 
 
 def check(command: str, python: str, home: Path, url: str) -> None:
-    run = [
-        *("uvx", "--refresh", "--isolated", "--python", python),
-        *("--from", "mcp-read-only-grafana", command),
-        *("--config-dir", f"{home}/config"),
-        *("--state-dir", f"{home}/state"),
-        *("--cache-dir", f"{home}/cache"),
-    ]
+    uvx = ["uvx", "--refresh", "--isolated", "--python", python]
+    uvx += ["--from", "mcp-read-only-grafana"]
+    paths = [f"--{name}-dir={home}/{name}" for name in ("config", "state", "cache")]
+    run = [*uvx, command, *paths]
     env = os.environ | {"GRAFANA_API_KEY_CHECK": TOKEN}
     subprocess.run([*run, "--write-sample-config"], env=env, check=True)
     config = home / "config" / "connections.yaml"
-    if command == "mcp-read-only-grafana":
-        # Every connection of the sample needs a key to be valid.
-        names = re.findall(r"^- connection_name: (\w+)$", config.read_text(), re.MULTILINE)
-        keys = {f"GRAFANA_API_KEY_{name.upper()}": TOKEN for name in names}
-        subprocess.run([*run, "validate-config"], env=env | keys, check=True)
+    # Every connection of the sample needs a key to be valid.
+    names = re.findall(r"^- connection_name: (\S+)$", config.read_text(), re.MULTILINE)
+    keys = {
+        f"GRAFANA_API_KEY_{name.upper().replace('-', '_')}": TOKEN for name in names
+    }
+    validate = [*uvx, "mcp-read-only-grafana", *paths, "validate-config"]
+    subprocess.run(validate, env=env | keys, check=True)
     json.loads((home / "config" / "connections.schema.json").read_text())
     config.write_text(f"- connection_name: check\n  url: {url}\n  description: check\n")
 
