@@ -91,3 +91,4 @@ git push origin vX.Y.Z
 - The packaged smoke tests should keep covering schema bootstrap plus the root subcommands
 - Keep the read-only versus write-command split explicit in release notes whenever write-capable surfaces change
 - If auth expectations change, keep the README and generated sample config aligned with the release
+- `.github/workflows/published-package.yml` installs the published package from PyPI every week, with the newest dependencies it allows, and uses it over MCP
