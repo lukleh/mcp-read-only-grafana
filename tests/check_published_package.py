@@ -79,7 +79,7 @@ def check(command: str, python: str, home: Path, url: str) -> None:
     config = home / "config" / "connections.yaml"
     if command == "mcp-read-only-grafana":
         # Every connection of the sample needs a key to be valid.
-        names = re.findall(r"^- connection_name: (\w+)$", config.read_text(), re.M)
+        names = re.findall(r"^- connection_name: (\w+)$", config.read_text(), re.MULTILINE)
         keys = {f"GRAFANA_API_KEY_{name.upper()}": TOKEN for name in names}
         subprocess.run([*run, "validate-config"], env=env | keys, check=True)
     json.loads((home / "config" / "connections.schema.json").read_text())
