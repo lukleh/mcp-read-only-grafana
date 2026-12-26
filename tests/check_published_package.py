@@ -1,8 +1,8 @@
 """Install mcp-read-only-grafana from PyPI the way users do, and use it over MCP.
 
 A new release of a dependency can break the published package without a change
-in this repository. The other checks run only when something changes here, and
-they do not use the server over MCP from an installed package.
+in this repository. The other checks have no scheduled run, and they do not use
+the server over MCP from an installed package.
 
 A web server on this machine stands in for Grafana.
 """
@@ -73,10 +73,13 @@ def check(command: str, python: str, home: Path, url: str) -> None:
         *("--state-dir", f"{home}/state"),
         *("--cache-dir", f"{home}/cache"),
     ]
-    env = os.environ | {"GRAFANA_API_KEY_CHECK": TOKEN}
+    # The names of the connection below and of those in the sample config.
+    names = ("CHECK", "PRODUCTION_GRAFANA", "STAGING_GRAFANA")
+    env = os.environ | {f"GRAFANA_API_KEY_{name}": TOKEN for name in names}
     subprocess.run([*run, "--write-sample-config"], env=env, check=True)
     config = home / "config" / "connections.yaml"
-    assert "connection_name:" in config.read_text()
+    if command == "mcp-read-only-grafana":
+        subprocess.run([*run, "validate-config"], env=env, check=True)
     json.loads((home / "config" / "connections.schema.json").read_text())
     config.write_text(f"- connection_name: check\n  url: {url}\n  description: check\n")
 
